@@ -23,6 +23,7 @@ import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -141,6 +142,9 @@ public class DcatEntityRepository implements EntityRepository, HealthCheck, Even
 		return thread;
 	});
 
+	/** Whether a refresh is already waiting its turn; see {@link #handleEvent}. */
+	private final AtomicBoolean refreshQueued = new AtomicBoolean();
+
 	private volatile boolean ready;
 	private volatile boolean refreshing;
 	private volatile String lastFailure;
@@ -207,15 +211,26 @@ public class DcatEntityRepository implements EntityRepository, HealthCheck, Even
 	// --- EventHandler -------------------------------------------------------
 
 	/**
-	 * Any announced write or delete makes the snapshot stale. The worker is single
-	 * threaded, so a burst of events coalesces into however many refreshes it has time
-	 * for rather than running them concurrently; the last one wins and is correct.
+	 * Any announced write or delete makes the snapshot stale. A refresh is a full rebuild
+	 * that reads the whole store, so a burst - a bulk import announcing one event per
+	 * dataset - must not queue one per event: at most one refresh is ever waiting, and it
+	 * answers for every event that arrived before it started.
+	 * <p>
+	 * The flag is cleared when the queued pass begins rather than when it ends, which is
+	 * what keeps the coalescing from losing a change: an event raised while a refresh is
+	 * running queues the next one, because the running pass may already have read past
+	 * what that event announced.
 	 */
 	@Override
 	public void handleEvent(Event event) {
-		if (enabled) {
-			worker.execute(this::refreshQuietly);
+		if (enabled && refreshQueued.compareAndSet(false, true)) {
+			worker.execute(this::queuedRefresh);
 		}
+	}
+
+	private void queuedRefresh() {
+		refreshQueued.set(false);
+		refreshQuietly();
 	}
 
 	// --- refresh ------------------------------------------------------------

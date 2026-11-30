@@ -19,12 +19,22 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.eclipse.emf.ecore.EObject;
 import org.eclipse.emf.ecore.InternalEObject;
 import org.eclipse.fennec.dcat.atlas.api.identity.DcatIds;
+import org.eclipse.fennec.dcat.atlas.api.read.CatalogReadOnlyService;
+import org.eclipse.fennec.dcat.atlas.api.read.Page;
+import org.eclipse.fennec.dcat.atlas.api.read.PageRequest;
+import org.eclipse.fennec.dcat.atlas.api.runtime.DcatChangeNotifierTopics;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.osgi.service.event.Event;
 
 import dcat.Catalog;
 import dcat.DataService;
@@ -201,7 +211,135 @@ public class DcatEntityRepositoryTest {
 		assertEquals(1, repository.entities(DcatPackage.Literals.CATALOG).size());
 	}
 
+	// --- change events ----------------------------------------------------------------
+
+	@Test
+	@DisplayName("a burst of change events costs one follow-up refresh, not one per event")
+	void eventBurstsCoalesceIntoOneRefresh() throws Exception {
+		CountDownLatch gate = new CountDownLatch(1);
+		AtomicInteger reads = new AtomicInteger();
+		DcatEntityRepository repository = new DcatEntityRepository(FakeReads.publicIris(),
+				gatedCatalogs(List.of(catalog("c1")), reads, gate), FakeReads.datasets(List.of()),
+				FakeReads.series(List.of()), FakeReads.dataServices(List.of()), true);
+		try {
+			// The first event's refresh is held inside the store read, so the rest of the
+			// burst arrives while a refresh is in flight - what a bulk import looks like.
+			repository.handleEvent(changeEvent());
+			awaitReads(reads, 1);
+			for (int i = 0; i < 200; i++) {
+				repository.handleEvent(changeEvent());
+			}
+			gate.countDown();
+
+			// One pass for the burst on top of the one it interrupted: every event that
+			// arrived while a refresh was running is answered by that single follow-up,
+			// and a full rebuild reads the whole store, so the count is the cost.
+			awaitReads(reads, 2);
+			Thread.sleep(200);
+			assertEquals(2, reads.get(), "each event queued a full rebuild of its own");
+		} finally {
+			repository.deactivate();
+		}
+	}
+
+	@Test
+	@DisplayName("an event arriving after a refresh finished still queues the next one")
+	void eventAfterARefreshIsNotSwallowed() throws Exception {
+		AtomicInteger reads = new AtomicInteger();
+		DcatEntityRepository repository = new DcatEntityRepository(FakeReads.publicIris(),
+				gatedCatalogs(List.of(catalog("c1")), reads, new CountDownLatch(0)),
+				FakeReads.datasets(List.of()), FakeReads.series(List.of()), FakeReads.dataServices(List.of()),
+				true);
+		try {
+			repository.handleEvent(changeEvent());
+			awaitReads(reads, 1);
+			repository.handleEvent(changeEvent());
+
+			// Coalescing must not become a latch that stays closed: the snapshot would
+			// then be silently stale until the reconcile tick.
+			awaitReads(reads, 2);
+		} finally {
+			repository.deactivate();
+		}
+	}
+
+	@Test
+	@DisplayName("a disabled repository ignores change events")
+	void disabledIgnoresEvents() throws Exception {
+		AtomicInteger reads = new AtomicInteger();
+		DcatEntityRepository repository = new DcatEntityRepository(FakeReads.publicIris(),
+				gatedCatalogs(List.of(catalog("c1")), reads, new CountDownLatch(0)),
+				FakeReads.datasets(List.of()), FakeReads.series(List.of()), FakeReads.dataServices(List.of()),
+				false);
+		try {
+			repository.handleEvent(changeEvent());
+
+			Thread.sleep(200);
+			assertEquals(0, reads.get());
+		} finally {
+			repository.deactivate();
+		}
+	}
+
 	// --- helpers ----------------------------------------------------------------------
+
+	private static Event changeEvent() {
+		return new Event(DcatChangeNotifierTopics.CHANGE_TOPIC,
+				Map.of(DcatChangeNotifierTopics.ENTITY_COLLECTION, DcatIds.CATALOGS));
+	}
+
+	/** Fails the test rather than hanging it when the expected refresh never runs. */
+	private static void awaitReads(AtomicInteger reads, int expected) throws InterruptedException {
+		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+		while (reads.get() < expected && System.nanoTime() < deadline) {
+			Thread.sleep(5);
+		}
+		assertEquals(expected, reads.get(), "the refresh that was due never ran");
+	}
+
+	/**
+	 * Counts the store reads a refresh makes and holds the first one open, so a test can
+	 * line a burst of events up behind a refresh that is demonstrably still running.
+	 */
+	private static CatalogReadOnlyService gatedCatalogs(List<Catalog> entries, AtomicInteger reads,
+			CountDownLatch gate) {
+		CatalogReadOnlyService delegate = FakeReads.catalogs(entries);
+		return new CatalogReadOnlyService() {
+
+			@Override
+			public List<Catalog> listCatalogs() {
+				if (reads.incrementAndGet() == 1) {
+					try {
+						gate.await(5, TimeUnit.SECONDS);
+					} catch (InterruptedException e) {
+						Thread.currentThread().interrupt();
+					}
+				}
+				return delegate.listCatalogs();
+			}
+
+			@Override
+			public Optional<Catalog> getCatalog(String id) {
+				return delegate.getCatalog(id);
+			}
+
+			@Override
+			public Page<Catalog> listCatalogs(PageRequest page) {
+				return delegate.listCatalogs(page);
+			}
+
+			@Override
+			public Optional<String> etag(String id) {
+				return delegate.etag(id);
+			}
+
+			@Override
+			public List<String> ids() {
+				return delegate.ids();
+			}
+		};
+	}
+
 
 	private static DcatEntityRepository repository(List<Catalog> catalogs, List<Dataset> datasets,
 			List<DatasetSeries> series, List<DataService> dataServices) {

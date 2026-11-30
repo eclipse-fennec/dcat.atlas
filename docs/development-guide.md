@@ -87,6 +87,29 @@ impossible to create at all. See the 2026-08-17 change-log entry.
 
 ## Change log
 
+### 2026-11-30 — `ODATA_ENABLED` stays on by default, deliberately
+
+Review of #81 asked whether the endpoint should really arrive enabled: the component's own
+`ODataConfig.enabled()` defaults to **false** on purpose, while both shipped configurations
+set `$[env:ODATA_ENABLED;default=true]`. That is not a contradiction and not an oversight —
+the two defaults answer different questions:
+
+- The **component** default governs what happens when no configuration names it at all. It is
+  `false` together with `ConfigurationPolicy.REQUIRE`, so a runtime that never mentions OData
+  neither activates nor silently serves it. Nothing arrives by omission.
+- The **container** default governs what a deployment that uses the shipped configuration
+  gets, and there the endpoint is part of what this portal is for. `ODATA_ENABLED=false`
+  turns it off in one variable, which is the lever ops needs.
+
+`SPARQL_ENABLED` sits beside it with the same shape and the same reasoning, so the pair is
+consistent.
+
+**What it costs is the part worth stating.** With both on, the store is held in memory twice:
+the OData snapshot of the four collections, and the SPARQL projection's RDF graph. Both are
+disposable views rebuilt from the store on start, so neither is persistent state — but a
+deployment sizing a container has to count both, and a portal that serves neither endpoint
+should turn both off rather than pay for them. The `docker/README.md` rows say so now.
+
 ### 2026-11-27 — The key goes in the query string, and the second connector is gone
 
 The entry below left a decision open: an OData single-entity URL carries the resource IRI in
@@ -159,7 +182,7 @@ trusting a hop to have stripped what a client sent. The relative `$id` is unaffe
 this, which is why the user guide now tells clients to prefer it.
 
 Worth knowing while in there: `ODATA_*` and `SPARQL_*` were **absent from the docker README's
-environment table** entirely. The four OData rows are added; the SPARQL ones are still missing.
+environment table** entirely. Both sets are in it now.
 
 ### 2026-11-25 — OData 4.01 endpoints (#76), and the key that the HTTP server will not let through
 

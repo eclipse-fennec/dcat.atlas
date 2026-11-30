@@ -181,6 +181,11 @@
 	// disposable view of the store - no persistent state - rebuilt on announced changes
 	// and reconciled on a timer. The component takes ConfigurationPolicy.REQUIRE and
 	// `enabled` defaults to false, so this block has to be here even to turn it on.
+	//
+	// The env default is true while the component's is false, and that is deliberate: the
+	// component default governs a runtime that never names OData - nothing by omission -
+	// while this one governs a deployment that is meant to serve it. The cost of leaving
+	// it on is a second in-memory copy of the store beside the SPARQL projection.
 	"DcatODataRepository": {
 		"enabled": "$[env:ODATA_ENABLED;default=true]",
 		"reconcileIntervalSeconds": "$[env:ODATA_RECONCILE_INTERVAL_S;default=300]"

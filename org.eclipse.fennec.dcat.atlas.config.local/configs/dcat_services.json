@@ -100,6 +100,21 @@
 		"halt.on.error": false
 	},
 	
+	// The snapshot behind the OData endpoints. Like the SPARQL projection it is a
+	// disposable copy of the store, rebuilt on announced changes and reconciled on a
+	// timer; switching it off costs the endpoints and the memory they need, nothing else.
+	// The component takes ConfigurationPolicy.REQUIRE and `enabled` defaults to false, so
+	// this block has to be here even to turn it on.
+	//
+	// The env default is true while the component's is false, and that is deliberate: the
+	// component default governs a runtime that never names OData - nothing by omission -
+	// while this one governs a deployment that is meant to serve it. The cost of leaving
+	// it on is a second in-memory copy of the store beside the SPARQL projection.
+	"DcatODataRepository": {
+		"enabled": "$[env:ODATA_ENABLED;default=true]",
+		"reconcileIntervalSeconds": "$[env:ODATA_RECONCILE_INTERVAL_S;default=300]"
+	},
+
 	// SPARQL is off unless asked for, so the block has to be here even to keep it on:
 	// DcatGraphService takes ConfigurationPolicy.REQUIRE and `enabled` now defaults to false.
 	"DcatGraphService": {

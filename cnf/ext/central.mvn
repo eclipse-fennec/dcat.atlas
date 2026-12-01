@@ -215,3 +215,23 @@ org.eclipse.osgi-technology.opentelemetry:org.eclipse.osgi-technology.openteleme
 org.eclipse.osgi-technology.opentelemetry:org.eclipse.osgi-technology.opentelemetry.core.sender.logging:0.1.0-SNAPSHOT
 org.eclipse.osgi-technology.opentelemetry:org.eclipse.osgi-technology.opentelemetry.integration.cm:0.1.0-SNAPSHOT
 org.eclipse.osgi-technology.opentelemetry:org.eclipse.osgi-technology.opentelemetry.integration.scr:0.1.0-SNAPSHOT
+
+# Jersey, HK2 and the runtime libraries the Jakarta-RS and Fennec libraries pin. Those libraries
+# are read-only here and still ship the versions below's predecessors; bnd resolves to the highest
+# version of all indexes, so naming the newer ones here lifts the runtime without forking a
+# library. All stay inside the same minor line.
+org.glassfish.jersey.core:jersey-client:3.1.12
+org.glassfish.jersey.core:jersey-common:3.1.12
+org.glassfish.jersey.core:jersey-server:3.1.12
+org.glassfish.jersey.containers:jersey-container-servlet:3.1.12
+org.glassfish.jersey.containers:jersey-container-servlet-core:3.1.12
+org.glassfish.jersey.inject:jersey-hk2:3.1.12
+org.glassfish.jersey.media:jersey-media-jaxb:3.1.12
+org.glassfish.jersey.media:jersey-media-sse:3.1.12
+org.glassfish.hk2:hk2-api:3.0.6
+org.glassfish.hk2:hk2-locator:3.0.6
+org.glassfish.hk2:hk2-utils:3.0.6
+org.glassfish.hk2.external:aopalliance-repackaged:3.0.6
+org.glassfish.hk2:osgi-resource-locator:1.0.4
+commons-codec:commons-codec:1.22.1
+org.bouncycastle:bcprov-jdk18on:1.85.2

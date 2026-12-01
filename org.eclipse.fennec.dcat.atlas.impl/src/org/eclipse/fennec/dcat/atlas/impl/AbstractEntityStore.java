@@ -163,6 +163,61 @@ abstract class AbstractEntityStore<T extends EObject> implements HealthCheck {
 	}
 
 	/**
+	 * One page of what {@code managedBy} manages, and how much of the collection that is.
+	 * <p>
+	 * A blank {@code managedBy} is no filter at all and goes to {@link #listEntities(PageRequest)}.
+	 *
+	 * <h3>This one has to read the blobs</h3>
+	 *
+	 * Every other listing is answered from the collection's git tree, because an id is in the
+	 * tree and the page is a slice of it. {@code managedBy} is a property of the <em>entity</em>,
+	 * so deciding whether an id belongs in the filtered collection means reading its blob —
+	 * every blob, not only the page's, because the filtered total and the filtered cursor are
+	 * both defined over the matches and neither can be known from a prefix. There is no index
+	 * to avoid it with: the store is a git tree of XMI documents.
+	 * <p>
+	 * What the scan does <em>not</em> do is hold the collection in memory. Only the entries on
+	 * this page are kept; the rest are read, tested and dropped, so the cost is one pass over
+	 * the collection's blobs and a page's worth of objects.
+	 */
+	protected Page<T> listEntities(PageRequest page, String managedBy) {
+		if (managedBy == null || managedBy.isBlank()) {
+			return listEntities(page);
+		}
+		String system = managedBy.strip();
+		Store store = store();
+		int total = 0;
+		String nextAfter = null;
+		boolean more = false;
+		List<T> items = new ArrayList<>(page.limit());
+		for (String id : store.ids(collection)) {
+			Optional<T> entity = store.<T>get(collection, id);
+			if (entity.isEmpty() || !system.equals(managingSystem(entity.get()))) {
+				continue;
+			}
+			total++;
+			if (page.after() != null && id.compareTo(page.after()) <= 0) {
+				// Before the cursor: part of the collection, not of this page.
+				continue;
+			}
+			if (items.size() < page.limit()) {
+				items.add(entity.get());
+				nextAfter = id;
+			} else {
+				more = true;
+			}
+		}
+		// A page that ends at the last match offers no next page: the cursor is only a
+		// cursor once something was found beyond it.
+		return new Page<>(items, more ? nextAfter : null, total);
+	}
+
+	/** The system managing {@code entity}, or {@code null} when none does. */
+	private String managingSystem(T entity) {
+		return entity instanceof IdentifiedResource identified ? identified.getManagedBy() : null;
+	}
+
+	/**
 	 * Where a page resuming at {@code after} starts: the first id strictly greater than it.
 	 * <p>
 	 * "Greater than", not "the one after the one that equals it", so a cursor whose resource

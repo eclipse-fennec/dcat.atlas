@@ -14,12 +14,15 @@
 package org.eclipse.fennec.dcat.atlas.client.impl;
 
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.eclipse.emf.ecore.EObject;
 import org.eclipse.fennec.dcat.atlas.client.api.ClientConfiguration;
@@ -29,6 +32,8 @@ import org.eclipse.fennec.dcat.atlas.client.api.DeleteMode;
 import org.eclipse.fennec.dcat.atlas.client.api.NotFoundException;
 import org.eclipse.fennec.dcat.atlas.client.api.Registration;
 import org.eclipse.fennec.dcat.atlas.client.api.TransportException;
+
+import rdf.IdentifiedResource;
 
 import dcat.Catalog;
 import dcat.DataService;
@@ -73,6 +78,20 @@ final class DcatAtlasClientImpl implements DcatAtlasClient {
 	private static final String ADMIN = "admin";
 	private static final String DISTRIBUTIONS = "distributions";
 	private static final String DATASETS = "datasets";
+
+	/** The listing's query parameters, as {@code Pagination} on the portal names them. */
+	private static final String MANAGED_BY = "managedBy";
+	private static final String WHOAMI = "whoami";
+	private static final String JSON = "application/json";
+	private static final String LIMIT = "limit";
+	private static final String AFTER = "after";
+
+	/**
+	 * How much of a collection one request asks for: the portal's own ceiling, so walking
+	 * a collection takes as few round trips as it allows. A portal with a lower ceiling
+	 * clamps it rather than refusing, so this never has to track the portal's maximum.
+	 */
+	private static final int COLLECTION_PAGE_SIZE = 500;
 
 	private final ClientConfiguration configuration;
 	private final Client httpClient;
@@ -216,6 +235,136 @@ final class DcatAtlasClientImpl implements DcatAtlasClient {
 				.path(required(id, "id")), Distribution.class);
 	}
 
+	@Override
+	public Optional<String> whoami() {
+		WebTarget target = root.path(WHOAMI);
+		String what = "GET " + target.getUri();
+		try (Response response = send(target.request(JSON), Invocation.Builder::get, what)) {
+			if (!RestSupport.isSuccess(response)) {
+				// A 404 is a NotFoundException, which is the right shape: this portal has no
+				// whoami. It must not be read as "anonymous" — that is a different answer
+				// with the opposite meaning for a caller deciding whether to sweep.
+				throw RestSupport.statusError(response, what);
+			}
+			return Optional.ofNullable(jsonField(response.readEntity(String.class), "system"));
+		}
+	}
+
+	@Override
+	public List<String> idsManagedBy(DcatCollection collection) {
+		Objects.requireNonNull(collection, "collection");
+		// From the portal, not from the configuration: a gateway may have overwritten the
+		// header, and its value is the one the writes were stamped with. Asked once per
+		// sweep rather than cached, which costs one request against the pages that follow
+		// and cannot go stale when a deployment changes underneath a long-lived client.
+		String managedBy = whoami().orElseThrow(() -> new IllegalStateException(
+				"The portal at " + configuration.getBaseUri() + " resolves this client to no identity, so it manages "
+						+ "nothing there. Either caller.system is unset, or it travels in a header this portal does "
+						+ "not read — GET /whoami reports the name it does read. Refusing to answer an empty list, "
+						+ "which a caller would take for 'nothing published yet'."));
+		List<String> ids = new ArrayList<>();
+		String after = null;
+		while (true) {
+			WebTarget target = publicPath(collection) //
+					.queryParam(MANAGED_BY, managedBy) //
+					.queryParam(LIMIT, COLLECTION_PAGE_SIZE);
+			if (after != null) {
+				target = target.queryParam(AFTER, after);
+			}
+			String what = "GET " + target.getUri();
+			List<EObject> entries;
+			boolean more;
+			// XMI rather than the configured read format: this response is parsed here, and
+			// XMI is the only representation this client can parse. A deployment that reads
+			// in Turtle still gets an answer rather than a failure it did not ask for.
+			try (Response response = send(target.request(ClientConfiguration.XMI), Invocation.Builder::get, what)) {
+				if (response.getStatus() == Response.Status.NO_CONTENT.getStatusCode()) {
+					// An empty collection, and equally a cursor that has walked past the end.
+					break;
+				}
+				if (!RestSupport.isSuccess(response)) {
+					throw RestSupport.statusError(response, what);
+				}
+				entries = XmiCodec.readCollection(response.readEntity(byte[].class), what);
+				// Whether there is another page is the portal's answer, not ours — a page
+				// that happens to end at the last entry is full and final at the same time,
+				// so counting entries cannot tell us. The link's URL is another matter: see
+				// the cursor below.
+				more = response.getLink("next") != null;
+			}
+			if (entries.isEmpty()) {
+				break;
+			}
+			// The filter is checked here as well as asked for. A portal that does not know
+			// the parameter ignores it and answers the whole collection, in a response that
+			// looks exactly like a filtered one; a caller sweeping its leftovers would then
+			// take every unmanaged resource in the portal for its own. Verifying costs
+			// nothing — the entries are parsed already — and against a portal that does
+			// filter it removes nothing.
+			entries.stream().filter(entry -> managedBy.equals(managingSystemOf(entry)))
+					.map(DcatAtlasClientImpl::identityOf).filter(Objects::nonNull).forEach(ids::add);
+			// The cursor is the last entry the portal served, not the last one kept: taking
+			// it from the kept entries would ask again for everything between the last match
+			// and the end of the page. Against a filtering portal the two are the same id.
+			String last = lastIdentity(entries);
+			if (last == null) {
+				logger.log(Level.WARNING, () -> what + " — the collection carries no identities to resume from; "
+						+ "returning what was read so far.");
+				break;
+			}
+			if (after != null && last.compareTo(after) <= 0) {
+				// The cursor did not move, so the next request would ask for this page again.
+				// Only a portal that stopped honouring `after` can do this; stopping here
+				// returns what was collected instead of looping for ever.
+				String stuckAt = last;
+				logger.log(Level.WARNING, () -> what + " — the collection stopped advancing at " + stuckAt
+						+ "; returning what was read so far.");
+				break;
+			}
+			after = last;
+			if (!more) {
+				break;
+			}
+		}
+		return List.copyOf(ids);
+	}
+
+	/** The last entry's id, or the last one that has an id at all. */
+	private static String lastIdentity(List<EObject> entries) {
+		for (int index = entries.size() - 1; index >= 0; index--) {
+			String id = identityOf(entries.get(index));
+			if (id != null) {
+				return id;
+			}
+		}
+		return null;
+	}
+
+	/** The system managing {@code entry} as the portal reported it, or {@code null}. */
+	private static String managingSystemOf(EObject entry) {
+		return entry instanceof IdentifiedResource identified ? identified.getManagedBy() : null;
+	}
+
+	/**
+	 * The id an entry is filed under, taken from the {@code about} the portal stamped it
+	 * with, or {@code null} for an entry that carries none.
+	 * <p>
+	 * The last segment, rather than the public collection base stripped off the front:
+	 * {@code public.base.uri} is optional, so a client that was never told the portal's
+	 * public base still has to be able to read an id off a response.
+	 */
+	private static String identityOf(EObject entry) {
+		if (!(entry instanceof IdentifiedResource identified)) {
+			return null;
+		}
+		String about = identified.getAbout();
+		if (about == null || about.isBlank()) {
+			return null;
+		}
+		String id = about.substring(about.lastIndexOf('/') + 1);
+		return id.isBlank() ? null : id;
+	}
+
 	// --- validators -------------------------------------------------------
 
 	@Override
@@ -335,6 +484,56 @@ final class DcatAtlasClientImpl implements DcatAtlasClient {
 	}
 
 	// --- plumbing ---------------------------------------------------------
+
+	/**
+	 * The value of a top-level string-or-null field of a flat JSON object.
+	 * <p>
+	 * {@code whoami} answers two fields and is the only JSON this client reads, which does
+	 * not justify a JSON parser on the buildpath — the portal's own OpenAPI resource records
+	 * the same trade in the other direction. It reads what that endpoint writes: a flat
+	 * object of string or null values. Anything else — a nested object, a number — reads as
+	 * absent rather than as a wrong answer.
+	 *
+	 * @return the unescaped value, or {@code null} for a JSON {@code null} and for a field
+	 *         that is not there
+	 */
+	static String jsonField(String json, String name) {
+		if (json == null) {
+			return null;
+		}
+		Matcher matcher = Pattern.compile("\"" + Pattern.quote(name) + "\"\\s*:\\s*(null|\"((?:\\\\.|[^\"\\\\])*)\")")
+				.matcher(json);
+		if (!matcher.find() || matcher.group(2) == null) {
+			return null;
+		}
+		return unescape(matcher.group(2));
+	}
+
+	/** The escapes {@code whoami} can emit, which are the ones JSON defines for a string. */
+	private static String unescape(String value) {
+		StringBuilder out = new StringBuilder(value.length());
+		for (int i = 0; i < value.length(); i++) {
+			char c = value.charAt(i);
+			if (c != '\\' || i + 1 >= value.length()) {
+				out.append(c);
+				continue;
+			}
+			char next = value.charAt(++i);
+			switch (next) {
+			case 'b' -> out.append('\b');
+			case 'f' -> out.append('\f');
+			case 'n' -> out.append('\n');
+			case 'r' -> out.append('\r');
+			case 't' -> out.append('\t');
+			case 'u' -> {
+				out.append((char) Integer.parseInt(value.substring(i + 1, i + 5), 16));
+				i += 4;
+			}
+			default -> out.append(next);
+			}
+		}
+		return out.toString();
+	}
 
 	private WebTarget admin(DcatCollection collection) {
 		return root.path(ADMIN).path(collection.segment());

@@ -39,6 +39,23 @@ public interface DatasetSeriesReadOnlyService {
 	 */
 	Page<DatasetSeries> listDatasetSeries(PageRequest page);
 
+    /**
+     * One page of the entries {@code managedBy} manages, resuming after {@code page.after()}.
+     * <p>
+     * The filter is exact and case-sensitive: it answers "what did this system generate",
+     * which is the question a system asks before it reconciles its own publications against
+     * what it meant to publish. A {@code null} or blank {@code managedBy} is no filter at
+     * all and behaves as {@link #listDatasetSeries(PageRequest)}.
+     * <p>
+     * It costs more than the unfiltered page. {@code managedBy} lives in the entity, not in
+     * the collection's index, so the filter has to read the collection's entries rather than
+     * slice its ids — see the implementation for what that does and does not keep in memory.
+     *
+     * @param page      where to resume and how many entries to return
+     * @param managedBy the managing system to restrict the collection to
+     */
+    Page<DatasetSeries> listDatasetSeries(PageRequest page, String managedBy);
+
 	/** Strong ETag validator for the stored dataset series {@code id}, or empty if absent (F-16). */
 	Optional<String> etag(String id);
 

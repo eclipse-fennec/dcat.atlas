@@ -20,6 +20,7 @@ Bundle-Description: Plain-Java implementation of the DCAT.Atlas client API: \
 	biz.aQute.bnd.annotation;version=latest,\
 	org.eclipse.fennec.dcat.atlas.client.api;version=snapshot,\
 	org.eclipse.fennec.dcat.atlas.dcatap.de.model;version=snapshot,\
+	org.eclipse.fennec.model;version=latest,\
 	org.eclipse.emf.common;version=latest,\
 	org.eclipse.emf.ecore;version=latest,\
 	org.eclipse.emf.ecore.xmi;version=latest,\

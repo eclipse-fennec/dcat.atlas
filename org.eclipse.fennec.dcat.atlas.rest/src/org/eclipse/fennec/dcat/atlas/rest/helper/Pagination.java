@@ -67,6 +67,15 @@ public final class Pagination {
 	/** Query parameter naming how many entries to return. */
 	public static final String PARAM_LIMIT = "limit";
 
+	/**
+	 * Query parameter restricting the collection to what one system manages.
+	 * <p>
+	 * A filter rather than a search: it matches {@code managedBy} exactly, so it answers
+	 * "what did this system generate" and nothing looser. Absent or blank is the whole
+	 * collection, which is what every caller that does not know about it keeps getting.
+	 */
+	public static final String PARAM_MANAGED_BY = "managedBy";
+
 	/** How many entries the whole collection holds, page aside. */
 	public static final String HEADER_TOTAL = "X-Total-Count";
 
@@ -87,34 +96,49 @@ public final class Pagination {
 	 * @param publicIris     the configured public base; links, like every other URL this
 	 *                       API emits, are built from it and never from the request
 	 * @param collection     the collection's path segment, e.g. {@code catalogs}
+	 * @param managedBy      the managing system the collection was restricted to, or
+	 *                       {@code null} for the whole collection. It is part of which
+	 *                       slice this is, so it travels in the links and in the
+	 *                       validator — see {@link #validator}
 	 * @param revision       the store's current version, for the validator
 	 * @param requestContext the request, for conditional-GET handling
 	 */
-	public static Response respond(Page<?> page, Object entity, PageRequest request, PublicIris publicIris,
-			String collection, Optional<String> revision, ContainerRequestContext requestContext) {
+	public static Response respond(Page<?> page, Object entity, PageRequest request, String managedBy,
+			PublicIris publicIris, String collection, Optional<String> revision,
+			ContainerRequestContext requestContext) {
 		ResponseBuilder response = page.items().isEmpty() ? Response.noContent() : Response.ok(entity);
 		response.header(HEADER_TOTAL, page.total());
 
 		URI collectionUri = PublicUri.of(publicIris, collection);
 		if (collectionUri != null) {
-			response.links(link(collectionUri, null, request.limit(), "first"));
+			response.links(link(collectionUri, null, request.limit(), managedBy, "first"));
 			if (page.hasMore()) {
-				response.links(link(collectionUri, page.nextAfter(), request.limit(), "next"));
+				response.links(link(collectionUri, page.nextAfter(), request.limit(), managedBy, "next"));
 			}
 		}
 
 		// Revalidation rather than expiry: the ETag makes a conditional GET cheap, and a
 		// collection has no lifetime over which a stale copy would be acceptable.
 		response.header("Cache-Control", "no-cache");
-		DcatConditionalFilter.attach(requestContext, revision.map(value -> validator(value, request)));
+		DcatConditionalFilter.attach(requestContext, revision.map(value -> validator(value, request, managedBy)));
 		return response.build();
 	}
 
-	/** A {@code rel} link to one page of {@code collectionUri}. */
-	private static Link link(URI collectionUri, String after, int limit, String rel) {
+	/**
+	 * A {@code rel} link to one page of {@code collectionUri}.
+	 * <p>
+	 * The filter is carried along with the paging parameters, because following
+	 * {@code rel="next"} is how a client is told to walk a collection: a link that named
+	 * only the cursor and the limit would walk out of the filtered collection and into the
+	 * whole one, and the client would have no way to tell.
+	 */
+	private static Link link(URI collectionUri, String after, int limit, String managedBy, String rel) {
 		UriBuilder builder = UriBuilder.fromUri(collectionUri).queryParam(PARAM_LIMIT, limit);
 		if (after != null) {
 			builder.queryParam(PARAM_AFTER, after);
+		}
+		if (managedBy != null && !managedBy.isBlank()) {
+			builder.queryParam(PARAM_MANAGED_BY, managedBy);
 		}
 		return Link.fromUri(builder.build()).rel(rel).build();
 	}
@@ -123,8 +147,14 @@ public final class Pagination {
 	 * The validator for one page: the store revision plus the coordinates that decide
 	 * which slice of it this is. Opaque to clients, and it has to stay that way — the
 	 * separator is not part of any contract.
+	 * <p>
+	 * The filter is one of those coordinates. Without it a filtered page and the unfiltered
+	 * collection at the same revision, limit and cursor would share a validator, and a
+	 * client that asked for its own resources and then for the whole collection would be
+	 * told 304 and keep the filtered page as the collection.
 	 */
-	private static String validator(String revision, PageRequest request) {
-		return revision + ":" + request.limit() + ":" + (request.after() == null ? "" : request.after());
+	private static String validator(String revision, PageRequest request, String managedBy) {
+		return revision + ":" + request.limit() + ":" + (request.after() == null ? "" : request.after()) + ":"
+				+ (managedBy == null ? "" : managedBy);
 	}
 }

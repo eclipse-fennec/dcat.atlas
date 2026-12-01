@@ -36,6 +36,12 @@ public final class ClientConfiguration {
 	public static final String DEFAULT_STORE_TYPE = "PKCS12";
 
 	/**
+	 * The header name a portal reads the caller out of unless its deployment says
+	 * otherwise — the default of the portal's own {@code caller.header}.
+	 */
+	public static final String DEFAULT_CALLER_HEADER = "X-Atlas-Client";
+
+	/**
 	 * The media type this client reads and writes DCAT entities in.
 	 *
 	 * <h2>Never {@code application/xml}</h2>
@@ -52,6 +58,8 @@ public final class ClientConfiguration {
 	private final int connectTimeoutMs;
 	private final int readTimeoutMs;
 	private final String readAcceptMediaType;
+	private final String callerSystem;
+	private final String callerHeader;
 	private final AuthType authType;
 	private final String authTokenEnv;
 	private final String apiKeyHeader;
@@ -69,6 +77,8 @@ public final class ClientConfiguration {
 		this.connectTimeoutMs = builder.connectTimeoutMs;
 		this.readTimeoutMs = builder.readTimeoutMs;
 		this.readAcceptMediaType = builder.readAcceptMediaType;
+		this.callerSystem = builder.callerSystem;
+		this.callerHeader = builder.callerHeader;
 		this.authType = builder.authType;
 		this.authTokenEnv = builder.authTokenEnv;
 		this.apiKeyHeader = builder.apiKeyHeader;
@@ -155,6 +165,53 @@ public final class ClientConfiguration {
 		return readAcceptMediaType;
 	}
 
+	/**
+	 * {@code caller.system} — which generating system this client writes as, sent in
+	 * {@link #getCallerHeader()}. Optional; {@code null} means the writes are anonymous.
+	 *
+	 * <h2>What the portal does with it</h2>
+	 *
+	 * A write stamps {@code managedBy} on a resource nobody manages yet, and from then on
+	 * only that system may change or delete it. An unset value is not a lesser identity but
+	 * no identity: anonymous writes claim nothing, and may touch anything no system has
+	 * claimed and nothing that one has.
+	 *
+	 * <h2>Choosing the value</h2>
+	 *
+	 * It is compared by equality and nothing parses it, so any string works. Two properties
+	 * are required of it, and both come from how it is used rather than from this client:
+	 * it must be <b>stable across restarts</b>, because reclaiming what this system
+	 * published last time is the whole point, and <b>unique per publishing scope</b>,
+	 * because two runtimes sharing one value each see the other's resources as their own.
+	 * A single-runtime deployment can use its system name; several runtimes publishing into
+	 * one portal need a value per runtime.
+	 *
+	 * <h2>The gateway has the last word</h2>
+	 *
+	 * Where a policy enforcement point (APISix/Keycloak) sits in front of the portal, it
+	 * writes this header itself and strips the client's copy — otherwise ownership could
+	 * simply be claimed. So this setting is what a directly-reachable portal goes by, and
+	 * elsewhere the gateway's value wins. Either way the identity a write was given comes
+	 * back on the stored entity, so a caller that needs to know reads it from there rather
+	 * than from here.
+	 */
+	public String getCallerSystem() {
+		return callerSystem;
+	}
+
+	/**
+	 * {@code caller.header} — the header {@link #getCallerSystem()} travels in; default
+	 * {@link #DEFAULT_CALLER_HEADER}.
+	 * <p>
+	 * The name belongs to the deployment: the portal's {@code caller.header} is
+	 * configurable and nothing publishes which one it settled on, so the two are configured
+	 * to agree. They must, because disagreeing is silent — a header the portal does not
+	 * read makes the write anonymous rather than refused.
+	 */
+	public String getCallerHeader() {
+		return callerHeader;
+	}
+
 	/** {@code auth.type} — default {@link AuthType#NONE}, which is all the portal understands today. */
 	public AuthType getAuthType() {
 		return authType;
@@ -218,6 +275,8 @@ public final class ClientConfiguration {
 				&& Objects.equals(baseUri, that.baseUri) //
 				&& Objects.equals(publicBaseUri, that.publicBaseUri) //
 				&& Objects.equals(readAcceptMediaType, that.readAcceptMediaType) //
+				&& Objects.equals(callerSystem, that.callerSystem) //
+				&& Objects.equals(callerHeader, that.callerHeader) //
 				&& authType == that.authType //
 				&& Objects.equals(authTokenEnv, that.authTokenEnv) //
 				&& Objects.equals(apiKeyHeader, that.apiKeyHeader) //
@@ -232,8 +291,8 @@ public final class ClientConfiguration {
 
 	@Override
 	public int hashCode() {
-		return Objects.hash(baseUri, publicBaseUri, connectTimeoutMs, readTimeoutMs, readAcceptMediaType, authType,
-				authTokenEnv,
+		return Objects.hash(baseUri, publicBaseUri, connectTimeoutMs, readTimeoutMs, readAcceptMediaType, callerSystem,
+				callerHeader, authType, authTokenEnv,
 				apiKeyHeader, apiKeyEnv, keystorePath, keystorePassword, keystoreType, truststorePath,
 				truststorePassword, truststoreType);
 	}
@@ -241,8 +300,9 @@ public final class ClientConfiguration {
 	/** Deliberately omits every credential field. */
 	@Override
 	public String toString() {
-		return "ClientConfiguration[baseUri=" + baseUri + ", publicBaseUri=" + publicBaseUri + ", authType="
-				+ authType + ", connectTimeoutMs=" + connectTimeoutMs + ", readTimeoutMs=" + readTimeoutMs + "]";
+		return "ClientConfiguration[baseUri=" + baseUri + ", publicBaseUri=" + publicBaseUri + ", callerSystem="
+				+ callerSystem + ", authType=" + authType + ", connectTimeoutMs=" + connectTimeoutMs
+				+ ", readTimeoutMs=" + readTimeoutMs + "]";
 	}
 
 	/**
@@ -256,6 +316,8 @@ public final class ClientConfiguration {
 		private int connectTimeoutMs = 5_000;
 		private int readTimeoutMs = 30_000;
 		private String readAcceptMediaType = XMI;
+		private String callerSystem;
+		private String callerHeader = DEFAULT_CALLER_HEADER;
 		private AuthType authType = AuthType.NONE;
 		private String authTokenEnv;
 		private String apiKeyHeader = "X-API-Key";
@@ -277,6 +339,8 @@ public final class ClientConfiguration {
 			this.connectTimeoutMs = from.connectTimeoutMs;
 			this.readTimeoutMs = from.readTimeoutMs;
 			this.readAcceptMediaType = from.readAcceptMediaType;
+			this.callerSystem = from.callerSystem;
+			this.callerHeader = from.callerHeader;
 			this.authType = from.authType;
 			this.authTokenEnv = from.authTokenEnv;
 			this.apiKeyHeader = from.apiKeyHeader;
@@ -317,6 +381,26 @@ public final class ClientConfiguration {
 
 		public Builder readAcceptMediaType(String readAcceptMediaType) {
 			this.readAcceptMediaType = Objects.requireNonNull(readAcceptMediaType, "readAcceptMediaType");
+			return this;
+		}
+
+		/**
+		 * Which system this client writes as; {@code null} to write anonymously.
+		 *
+		 * @see ClientConfiguration#getCallerSystem()
+		 */
+		public Builder callerSystem(String callerSystem) {
+			this.callerSystem = callerSystem;
+			return this;
+		}
+
+		/**
+		 * The header the identity travels in; it has to be the one the portal reads.
+		 *
+		 * @see ClientConfiguration#getCallerHeader()
+		 */
+		public Builder callerHeader(String callerHeader) {
+			this.callerHeader = Objects.requireNonNull(callerHeader, "callerHeader");
 			return this;
 		}
 

@@ -76,4 +76,9 @@ public class CatalogReadOnlyServiceImpl extends AbstractEntityStore<Catalog> imp
 	public Page<Catalog> listCatalogs(PageRequest page) {
 		return listEntities(page);
 	}
+
+	@Override
+	public Page<Catalog> listCatalogs(PageRequest page, String managedBy) {
+		return listEntities(page, managedBy);
+	}
 }

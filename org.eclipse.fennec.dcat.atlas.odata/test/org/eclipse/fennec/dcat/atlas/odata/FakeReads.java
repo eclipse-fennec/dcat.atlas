@@ -93,6 +93,12 @@ final class FakeReads {
 			}
 
 			@Override
+			public Page<Catalog> listCatalogs(PageRequest page, String managedBy) {
+				// The OData layer reads whole collections; the filter is the REST listing's.
+				return listCatalogs(page);
+			}
+
+			@Override
 			public Optional<String> etag(String id) {
 				return Optional.empty();
 			}
@@ -120,6 +126,12 @@ final class FakeReads {
 			@Override
 			public Page<Dataset> listDatasets(PageRequest page) {
 				return new Page<>(entries, null, entries.size());
+			}
+
+			@Override
+			public Page<Dataset> listDatasets(PageRequest page, String managedBy) {
+				// The OData layer reads whole collections; the filter is the REST listing's.
+				return listDatasets(page);
 			}
 
 			@Override
@@ -153,6 +165,12 @@ final class FakeReads {
 			}
 
 			@Override
+			public Page<DatasetSeries> listDatasetSeries(PageRequest page, String managedBy) {
+				// The OData layer reads whole collections; the filter is the REST listing's.
+				return listDatasetSeries(page);
+			}
+
+			@Override
 			public Optional<String> etag(String id) {
 				return Optional.empty();
 			}
@@ -180,6 +198,12 @@ final class FakeReads {
 			@Override
 			public Page<DataService> listDataServices(PageRequest page) {
 				return new Page<>(entries, null, entries.size());
+			}
+
+			@Override
+			public Page<DataService> listDataServices(PageRequest page, String managedBy) {
+				// The OData layer reads whole collections; the filter is the REST listing's.
+				return listDataServices(page);
 			}
 
 			@Override

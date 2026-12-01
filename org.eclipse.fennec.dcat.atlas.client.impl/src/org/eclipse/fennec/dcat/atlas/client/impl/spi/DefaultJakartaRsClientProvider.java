@@ -60,6 +60,7 @@ public class DefaultJakartaRsClientProvider implements JakartaRsClientProvider {
 		ClientBuilder builder = newClientBuilder();
 		builder.connectTimeout(configuration.getConnectTimeoutMs(), TimeUnit.MILLISECONDS);
 		builder.readTimeout(configuration.getReadTimeoutMs(), TimeUnit.MILLISECONDS);
+		applyCaller(builder, configuration);
 		applyAuth(builder, configuration);
 		return builder.build();
 	}
@@ -72,6 +73,21 @@ public class DefaultJakartaRsClientProvider implements JakartaRsClientProvider {
 	 */
 	protected ClientBuilder newClientBuilder() {
 		return ClientBuilder.newBuilder();
+	}
+
+	/**
+	 * States which system the writes are from, when the configuration says.
+	 * <p>
+	 * Separate from {@link #applyAuth}: this is who the caller claims to be, not proof of
+	 * it. A portal behind a gateway overwrites the header anyway, so a value set here is
+	 * what a directly-reachable portal goes by.
+	 */
+	protected void applyCaller(ClientBuilder builder, ClientConfiguration configuration) {
+		String system = configuration.getCallerSystem();
+		if (system == null || system.isBlank()) {
+			return;
+		}
+		builder.register(new StaticHeaderFilter(configuration.getCallerHeader(), system));
 	}
 
 	/** Applies whatever {@code auth.type} asks for. */

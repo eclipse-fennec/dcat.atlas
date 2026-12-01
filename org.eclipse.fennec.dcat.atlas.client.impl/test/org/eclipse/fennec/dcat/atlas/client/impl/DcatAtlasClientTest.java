@@ -22,7 +22,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 import org.eclipse.emf.ecore.resource.Resource;
 import org.eclipse.emf.ecore.resource.ResourceSet;
@@ -72,6 +74,7 @@ import rdf.RdfFactory;
 class DcatAtlasClientTest {
 
 	private static final String XMI = "application/xmi";
+	private static final String JSON = "application/json";
 
 	/** What a proxied portal serves its identities under, as opposed to what it is reached on. */
 	private static final URI PUBLIC_BASE = URI.create("https://data.example.org/rest/");
@@ -530,6 +533,314 @@ class DcatAtlasClientTest {
 
 		assertTrue(result.applied());
 		assertNull(portal.received().get(1).header("if-match"), "a create must not send a precondition");
+	}
+
+	// --- what a system manages ---------------------------------------------
+
+	/**
+	 * The question is asked of the public collection, with the filter as a query parameter
+	 * — and the answer is ids, taken from each entry's {@code about}.
+	 */
+	@Test
+	void idsManagedByAsksThePublicCollectionForWhatThatSystemManages() {
+		portal.enqueue(whoami("event.atlas"));
+		portal.enqueue(Reply.of(200, XMI, managedCollection("datasets", "a1", "a2")));
+
+		assertEquals(List.of("a1", "a2"), client.idsManagedBy(DcatCollection.DATASETS));
+
+		Received request = portal.lastRequest();
+		assertEquals("GET", request.method());
+		assertEquals("/rest/datasets", request.path());
+		assertTrue(request.query().contains("managedBy=event.atlas"),
+				"the filter should be a query parameter: " + request.query());
+	}
+
+	/**
+	 * A collection larger than one page is walked to the end, and the walk resumes from the
+	 * client's own cursor.
+	 * <p>
+	 * Not from the {@code rel="next"} link, deliberately: that link is built from the
+	 * portal's <em>public</em> base, which in a proxied deployment is not an address this
+	 * client can connect to. So the link is read for whether there is more, and the cursor
+	 * comes from the last id this client was actually served.
+	 */
+	@Test
+	void idsManagedByWalksEveryPage() {
+		portal.enqueue(whoami("event.atlas"));
+		portal.enqueue(Reply.of(200, XMI, managedCollection("datasets", "a1", "a2"))
+				.withHeader("Link", "<" + PUBLIC_BASE + "datasets?limit=500&after=a2&managedBy=event.atlas>;"
+						+ " rel=\"next\""));
+		portal.enqueue(Reply.of(200, XMI, managedCollection("datasets", "b1")));
+
+		assertEquals(List.of("a1", "a2", "b1"), client.idsManagedBy(DcatCollection.DATASETS));
+
+		List<Received> requests = portal.received();
+		assertEquals(3, requests.size(), "whoami, then a next link followed exactly once");
+		assertEquals("/rest/datasets", requests.get(2).path(),
+				"the second page must be fetched from the base this client connects to");
+		assertTrue(requests.get(2).query().contains("after=a2"),
+				"the cursor should be the last id served: " + requests.get(2).query());
+		assertTrue(requests.get(2).query().contains("managedBy=event.atlas"),
+				"the filter must survive the walk: " + requests.get(2).query());
+	}
+
+	/**
+	 * A system that manages nothing gets an empty list. The portal answers {@code 204} for
+	 * an empty collection, which is a success and not a missing collection.
+	 */
+	@Test
+	void aSystemThatManagesNothingGetsAnEmptyList() {
+		portal.enqueue(whoami("nobody"));
+		portal.enqueue(Reply.of(204));
+
+		assertEquals(List.of(), client.idsManagedBy(DcatCollection.DATASETS));
+	}
+
+	/**
+	 * The collection is asked for in XMI whatever {@code read.accept} says.
+	 * <p>
+	 * The configured format is for the caller's own reads; this one is parsed here, and XMI
+	 * is the only representation this client can parse. Honouring the configuration would
+	 * make the method fail on exactly the deployments that set it.
+	 */
+	@Test
+	void theCollectionIsReadAsXmiWhateverTheConfiguredReadFormatIs() {
+		ClientConfiguration turtle = ClientConfiguration.builder().baseUri(portal.baseUri())
+				.readAcceptMediaType("text/turtle").build();
+		try (DcatAtlasClient turtleReader = builder().configuration(turtle).build()) {
+			portal.enqueue(whoami("event.atlas"));
+			portal.enqueue(Reply.of(200, XMI, managedCollection("datasets", "a1")));
+
+			assertEquals(List.of("a1"), turtleReader.idsManagedBy(DcatCollection.DATASETS));
+			assertTrue(portal.lastRequest().header("accept").contains(XMI),
+					"the collection read should ask for XMI: " + portal.lastRequest().header("accept"));
+		}
+	}
+
+	/** A failure is a failure: an empty list means "manages nothing", not "something broke". */
+	@Test
+	void idsManagedByStillThrowsOnARealFailure() {
+		portal.enqueue(whoami("event.atlas"));
+		portal.enqueue(Reply.of(500, "text/plain", "boom"));
+
+		assertThrows(TransportException.class, () -> client.idsManagedBy(DcatCollection.DATASETS));
+	}
+
+	/**
+	 * The answer is checked, not trusted: an entry the portal served that is not managed by
+	 * the system asked about is dropped.
+	 *
+	 * <h2>Why this is not paranoia</h2>
+	 *
+	 * A portal older than {@code ?managedBy=} ignores the parameter and answers the
+	 * <em>whole</em> collection — a `200` with a perfectly well-formed body, so nothing
+	 * about the response says the filter was not applied. A caller using this to find its
+	 * leftovers would then take every dataset in the portal for its own. Ownership does not
+	 * save it: the portal refuses deletes of what another system manages, but an unmanaged
+	 * entry is open to everybody, so the sweep would delete resources this publisher never
+	 * wrote. Reported by the first consumer to run a new client against an old portal.
+	 */
+	@Test
+	void anEntryTheFilterShouldHaveExcludedIsDroppedHere() {
+		portal.enqueue(whoami("event.atlas"));
+		portal.enqueue(Reply.of(200, XMI, collectionOf("datasets",
+				"a1@event.atlas", "a2@model.atlas", "a3", "a4@event.atlas")));
+
+		assertEquals(List.of("a1", "a4"), client.idsManagedBy(DcatCollection.DATASETS),
+				"only the entries actually stamped with the system asked about");
+	}
+
+	/**
+	 * And the walk still advances past what it dropped.
+	 * <p>
+	 * The cursor is the last entry the portal <em>served</em>, not the last one kept: taking
+	 * it from the kept entries would ask again for everything between the last match and the
+	 * end of the page, and serve those twice. Against a portal that does filter the two are
+	 * the same id, so this costs nothing there.
+	 */
+	@Test
+	void theWalkAdvancesPastEntriesItDropped() {
+		portal.enqueue(whoami("event.atlas"));
+		portal.enqueue(Reply.of(200, XMI, collectionOf("datasets", "a1@event.atlas", "a2@model.atlas"))
+				.withHeader("Link", "<" + PUBLIC_BASE + "datasets?limit=500&after=a2>; rel=\"next\""));
+		portal.enqueue(Reply.of(200, XMI, collectionOf("datasets", "b1@event.atlas")));
+
+		assertEquals(List.of("a1", "b1"), client.idsManagedBy(DcatCollection.DATASETS));
+		assertTrue(portal.received().get(2).query().contains("after=a2"),
+				"the cursor should be the last entry served: " + portal.received().get(2).query());
+	}
+
+	/**
+	 * A page holding nothing for this system is not the end of the collection. Only an
+	 * exhausted collection is — otherwise an old portal whose first page happens to be
+	 * somebody else's would report that this system manages nothing.
+	 */
+	@Test
+	void aPageWithNoMatchesDoesNotEndTheWalk() {
+		portal.enqueue(whoami("event.atlas"));
+		portal.enqueue(Reply.of(200, XMI, collectionOf("datasets", "a1@model.atlas"))
+				.withHeader("Link", "<" + PUBLIC_BASE + "datasets?limit=500&after=a1>; rel=\"next\""));
+		portal.enqueue(Reply.of(200, XMI, collectionOf("datasets", "b1@event.atlas")));
+
+		assertEquals(List.of("b1"), client.idsManagedBy(DcatCollection.DATASETS));
+	}
+
+	// --- who the portal thinks we are --------------------------------------
+
+	/**
+	 * The identity goes out under the configured name, and under no other.
+	 * <p>
+	 * The name belongs to the deployment, so it is worth proving that it is really used
+	 * rather than assumed: a portal reads one name, and an identity sent under another does
+	 * not arrive. Measured here rather than against a live portal, because a client
+	 * configured with a name the portal does not read is now refused at activation — the
+	 * misconfiguration this asserts the shape of cannot be stood up in the OSGi suite any
+	 * more.
+	 */
+	@Test
+	void theIdentityTravelsOnlyInTheConfiguredHeader() {
+		ClientConfiguration renamed = ClientConfiguration.builder().baseUri(portal.baseUri())
+				.callerSystem("event.atlas").callerHeader("X-Portal-Client").build();
+		try (DcatAtlasClient client = builder().configuration(renamed).build()) {
+			portal.enqueue(whoami("event.atlas"));
+
+			client.whoami();
+
+			Received request = portal.lastRequest();
+			assertEquals("event.atlas", request.header("X-Portal-Client"));
+			assertNull(request.header("X-Atlas-Client"), "nothing should go out under the default name as well");
+		}
+	}
+
+	/** And a client with no identity configured sends no such header at all. */
+	@Test
+	void anUnconfiguredClientSendsNoIdentity() {
+		portal.enqueue(whoami("ignored"));
+
+		client.whoami();
+
+		assertNull(portal.lastRequest().header("X-Atlas-Client"));
+	}
+
+
+	/** The identity comes from the portal, and it is asked at the connect base. */
+	@Test
+	void whoamiReportsTheIdentityThePortalResolved() {
+		portal.enqueue(whoami("event.atlas"));
+
+		assertEquals(Optional.of("event.atlas"), client.whoami());
+		assertEquals("/rest/whoami", portal.lastRequest().path());
+	}
+
+	/** No identity is an answer, and an ordinary one: an anonymous caller. */
+	@Test
+	void whoamiIsEmptyWhenThePortalSeesNobody() {
+		portal.enqueue(Reply.of(200, JSON, "{\"system\":null,\"header\":\"X-Atlas-Client\"}"));
+
+		assertEquals(Optional.empty(), client.whoami());
+	}
+
+	/**
+	 * A portal with no {@code whoami} is not a portal that sees nobody.
+	 * <p>
+	 * Conflating the two is the whole failure this endpoint exists to prevent: empty would
+	 * send a caller looking for a header misconfiguration that is not there, and would let
+	 * {@link DcatAtlasClient#idsManagedBy} decide it manages nothing.
+	 */
+	@Test
+	void whoamiThrowsAgainstAPortalThatDoesNotServeIt() {
+		portal.enqueue(Reply.of(404));
+
+		assertThrows(NotFoundException.class, () -> client.whoami());
+	}
+
+	/** The identity is a header value, so the answer may carry escapes. */
+	@Test
+	void whoamiReadsAnEscapedIdentity() {
+		portal.enqueue(Reply.of(200, JSON, "{\"system\":\"ev\\\"ent\\\\atlas\",\"header\":\"X-Atlas-Client\"}"));
+
+		assertEquals(Optional.of("ev\"ent\\atlas"), client.whoami());
+	}
+
+	/**
+	 * The sweep takes its identity from the portal, not from {@code caller.system}.
+	 * <p>
+	 * A gateway in front of the portal overwrites the header, and what it writes is what the
+	 * resources are stamped with — so that deployment has to work, not merely fail clearly.
+	 * Sweeping by the configured value would find nothing there.
+	 */
+	@Test
+	void theSweepUsesTheIdentityThePortalReportsNotTheConfiguredOne() {
+		ClientConfiguration claimsOtherwise = ClientConfiguration.builder().baseUri(portal.baseUri())
+				.callerSystem("event.atlas").build();
+		try (DcatAtlasClient behindGateway = builder().configuration(claimsOtherwise).build()) {
+			portal.enqueue(whoami("gateway.atlas"));
+			portal.enqueue(Reply.of(200, XMI, collectionOf("datasets", "a1@gateway.atlas", "a2@event.atlas")));
+
+			assertEquals(List.of("a1"), behindGateway.idsManagedBy(DcatCollection.DATASETS),
+					"the entries managed by the identity the portal resolved");
+			assertTrue(portal.lastRequest().query().contains("managedBy=gateway.atlas"),
+					"the filter should carry the resolved identity: " + portal.lastRequest().query());
+		}
+	}
+
+	/**
+	 * And when the portal resolves nobody, the sweep refuses instead of answering empty.
+	 * <p>
+	 * An empty list is indistinguishable from "this system has published nothing", which is
+	 * exactly how a misconfigured header goes unnoticed for months. Nothing is asked of the
+	 * collection at all: there is no identity to ask about.
+	 */
+	@Test
+	void theSweepRefusesWhenThePortalResolvesNobody() {
+		portal.enqueue(Reply.of(200, JSON, "{\"system\":null,\"header\":\"X-Atlas-Client\"}"));
+
+		assertThrows(IllegalStateException.class, () -> client.idsManagedBy(DcatCollection.DATASETS));
+		assertEquals(1, portal.received().size(), "the collection should not be asked without an identity");
+	}
+
+	/** The answer {@code WhoAmIResource} writes. */
+	private static Reply whoami(String system) {
+		return Reply.of(200, JSON, "{\"system\":\"" + system + "\",\"header\":\"X-Atlas-Client\"}");
+	}
+
+	/**
+	 * One page of a collection the way the portal serves it: the entries in the
+	 * {@code utilities.Response} wrapper the codec formats need, each identified by the
+	 * public {@code about} the portal stamps it with.
+	 */
+	private static String managedCollection(String collection, String... ids) {
+		List<String> stamped = new ArrayList<>();
+		for (String id : ids) {
+			stamped.add(id + "@event.atlas");
+		}
+		return collectionOf(collection, stamped.toArray(String[]::new));
+	}
+
+	/**
+	 * A collection whose entries carry whatever manages them: {@code "id@system"}, or a bare
+	 * {@code "id"} for one nobody manages.
+	 */
+	private static String collectionOf(String collection, String... entriesSpec) {
+		StringBuilder entries = new StringBuilder();
+		for (String spec : entriesSpec) {
+			int at = spec.indexOf('@');
+			String id = at < 0 ? spec : spec.substring(0, at);
+			String managedBy = at < 0 ? null : spec.substring(at + 1);
+			entries.append("  <data xsi:type=\"dcat:Dataset\" about=\"").append(PUBLIC_BASE).append(collection)
+					.append("/").append(id).append("\"")
+					.append(managedBy == null ? "" : " managedBy=\"" + managedBy + "\"").append(">\n")
+					.append("    <title lang=\"en\" value=\"").append(id).append("\"/>\n")
+					.append("  </data>\n");
+		}
+		return """
+				<?xml version="1.0" encoding="UTF-8"?>
+				<util:Response xmlns:xmi="http://www.omg.org/XMI"
+				               xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+				               xmlns:util="https://org.eclipse/fennec/utils/1.0"
+				               xmlns:dcat="http://www.w3.org/ns/dcat#"
+				               xmi:version="2.0" resultSize="%d">
+				%s</util:Response>""".formatted(entriesSpec.length, entries);
 	}
 
 	// --- deletion ---------------------------------------------------------

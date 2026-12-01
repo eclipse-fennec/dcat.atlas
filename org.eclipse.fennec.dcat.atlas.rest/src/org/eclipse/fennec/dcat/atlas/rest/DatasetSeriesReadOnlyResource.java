@@ -97,15 +97,17 @@ public class DatasetSeriesReadOnlyResource {
 	@GET
 	@Produces({ XMI, JSON, XML, RDF_XML, TURTLE, N_TRIPLES, JSON_LD, N3 })
 	public Response listDatasetSeriess(@QueryParam(Pagination.PARAM_AFTER) String after,
-			@QueryParam(Pagination.PARAM_LIMIT) Integer limit, @Context ContainerRequestContext requestContext) {
+			@QueryParam(Pagination.PARAM_LIMIT) Integer limit,
+			@QueryParam(Pagination.PARAM_MANAGED_BY) String managedBy,
+			@Context ContainerRequestContext requestContext) {
 		// An out-of-range limit is clamped rather than refused; one that is not a number at
 		// all never reaches here — see QueryParamExceptionMapper for why that is a 400.
 		PageRequest request = PageRequest.of(after, limit);
-		Page<DatasetSeries> page = datasetSeriesReadOnlyService.listDatasetSeries(request);
+		Page<DatasetSeries> page = datasetSeriesReadOnlyService.listDatasetSeries(request, managedBy);
 		// GenericEntity preserves List<DatasetSeries> so the RDF body writers see the element type.
 		Object entity = new GenericEntity<List<DatasetSeries>>(page.items()) {
 		};
-		return Pagination.respond(page, entity, request, identityRendering, DcatIds.DATASET_SERIES,
+		return Pagination.respond(page, entity, request, managedBy, identityRendering, DcatIds.DATASET_SERIES,
 				storeRevision.current(), requestContext);
 	}
 

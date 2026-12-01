@@ -68,6 +68,9 @@ public abstract class AbstractEntityResourceIntegrationTest {
 	/** The browser's representation of a single resource (N25); a collection refuses it. */
 	protected static final String HTML = "text/html";
 
+	/** The gateway's header, as {@code configs/config.json} names it for this runtime. */
+	protected static final String CALLER_HEADER = "X-Atlas-Client";
+
 	private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
 
 	/** Ids created during a test, removed afterwards to keep the shared store clean. */
@@ -663,6 +666,118 @@ public abstract class AbstractEntityResourceIntegrationTest {
 		assertTrue(storedPresent("e1"));
 	}
 
+	// --- filtering by the managing system ----------------------------------
+	//
+	// Asks the collection for what one system generated. The filter reads a property
+	// of the stored entity rather than of the collection's tree, so it is the one
+	// listing parameter that cannot be answered from the id listing alone.
+
+	/**
+	 * A managing system of this collection's own.
+	 * <p>
+	 * The store is shared with every other suite and outlives the run, so a name shared
+	 * between collections would let one suite's leftovers answer another's filter.
+	 */
+	private String managingSystem() {
+		return "test.managed." + collection();
+	}
+
+	/**
+	 * The filter serves what that system manages, and only that.
+	 * <p>
+	 * Both halves matter: a filter that returned nothing would also "not return the
+	 * unmanaged one".
+	 */
+	@Test
+	void theListingFiltersByManagingSystem() throws Exception {
+		track("filter-nobodys");
+		seed("filter-nobodys", "Written by hand");
+		String mine = "filter-generated";
+		try {
+			assertEquals(2, putAs(mine, "Generated", managingSystem()).statusCode() / 100);
+
+			HttpResponse<String> filtered = get(reads() + "?managedBy=" + managingSystem(), TURTLE);
+
+			assertEquals(200, filtered.statusCode(), filtered.body());
+			assertTrue(filtered.body().contains(reads() + "/" + mine),
+					"the generated resource should be in its system's listing: " + filtered.body());
+			assertFalse(filtered.body().contains(reads() + "/filter-nobodys"),
+					"an unmanaged resource is nobody's: " + filtered.body());
+		} finally {
+			deleteAs(mine, managingSystem());
+		}
+	}
+
+	/**
+	 * A system that manages nothing here gets an empty page rather than the whole
+	 * collection — which is what ignoring an unknown parameter would serve, and the
+	 * failure a caller would never notice.
+	 */
+	@Test
+	void aSystemThatManagesNothingGetsAnEmptyPage() throws Exception {
+		track("e1");
+		seed("e1", "Hello");
+		assertEquals(204, get(reads() + "?managedBy=no.such.system", TURTLE).statusCode());
+	}
+
+	/**
+	 * The links carry the filter, so a client that walks pages the way the contract says
+	 * to — by following {@code rel="next"} — stays inside the filtered collection. A link
+	 * built from the pagination parameters alone would drop it, and page two would quietly
+	 * be the whole collection.
+	 */
+	@Test
+	void theFilterTravelsInThePageLinks() throws Exception {
+		String first = "filter-link-a";
+		String second = "filter-link-b";
+		try {
+			assertEquals(2, putAs(first, "First", managingSystem()).statusCode() / 100);
+			assertEquals(2, putAs(second, "Second", managingSystem()).statusCode() / 100);
+
+			HttpResponse<String> page = get(reads() + "?limit=1&managedBy=" + managingSystem(), TURTLE);
+
+			assertEquals(200, page.statusCode(), page.body());
+			assertTrue(firstLink(page).contains("managedBy=" + managingSystem()),
+					"the first link should carry the filter: " + firstLink(page));
+			assertNotNull(nextLink(page), "two managed entries at limit=1 should offer a next page");
+			assertTrue(nextLink(page).contains("managedBy=" + managingSystem()),
+					"the next link should carry the filter: " + nextLink(page));
+		} finally {
+			deleteAs(first, managingSystem());
+			deleteAs(second, managingSystem());
+		}
+	}
+
+	/**
+	 * The validator identifies the filtered page, not the coordinates it shares with the
+	 * unfiltered one.
+	 * <p>
+	 * Same store revision, same limit, same cursor — so a validator built from those three
+	 * is identical for both, and a client that asked for its own resources and then for the
+	 * whole collection would be told 304 and keep the filtered page as the collection.
+	 */
+	@Test
+	void theFilterIsPartOfThePageValidator() throws Exception {
+		track("filter-etag-nobodys");
+		seed("filter-etag-nobodys", "Written by hand");
+		String mine = "filter-etag-generated";
+		try {
+			assertEquals(2, putAs(mine, "Generated", managingSystem()).statusCode() / 100);
+			HttpResponse<String> filtered = get(reads() + "?limit=1&managedBy=" + managingSystem(), TURTLE);
+			assertEquals(200, filtered.statusCode(), filtered.body());
+			String etag = filtered.headers().firstValue("ETag").orElseThrow();
+
+			HttpResponse<String> unfiltered = send(
+					HttpRequest.newBuilder(URI.create(reads() + "?limit=1")).GET().header("If-None-Match", etag),
+					TURTLE);
+
+			assertEquals(200, unfiltered.statusCode(),
+					"the unfiltered collection must not match a filtered page's validator");
+		} finally {
+			deleteAs(mine, managingSystem());
+		}
+	}
+
 	// --- helpers -----------------------------------------------------------
 
 	protected String reads() {
@@ -728,6 +843,34 @@ public abstract class AbstractEntityResourceIntegrationTest {
 					""";
 			default -> "";
 		};
+	}
+
+	/**
+	 * PUT {@code id} as {@code system}, or anonymously when it is {@code null}.
+	 * <p>
+	 * The header is the only thing that stamps a write: there is no gateway in the test
+	 * runtime, so everything else this suite writes is unmanaged.
+	 */
+	protected HttpResponse<String> putAs(String id, String title, String system) throws Exception {
+		HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(writes() + "/" + id))
+				.header("Content-Type", XML).PUT(BodyPublishers.ofString(xmiBody(id, title)));
+		if (system != null) {
+			request.header(CALLER_HEADER, system);
+		}
+		return send(request, XML);
+	}
+
+	/**
+	 * DELETE {@code id} as {@code system}. Managed resources are cleaned up through this
+	 * rather than through {@link #track(String)}: the tracked cleanup goes to the service
+	 * anonymously, and the managing system's own resource would refuse it.
+	 */
+	protected HttpResponse<String> deleteAs(String id, String system) throws Exception {
+		HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(writes() + "/" + id)).DELETE();
+		if (system != null) {
+			request.header(CALLER_HEADER, system);
+		}
+		return send(request, TURTLE);
 	}
 
 	protected HttpResponse<String> get(String url, String accept) throws Exception {

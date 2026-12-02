@@ -14,6 +14,7 @@
 package org.eclipse.fennec.dcat.atlas.client.osgi;
 
 import org.eclipse.fennec.dcat.atlas.client.api.AuthType;
+import org.eclipse.fennec.dcat.atlas.client.api.ClientConfiguration;
 import org.osgi.service.metatype.annotations.AttributeDefinition;
 import org.osgi.service.metatype.annotations.ObjectClassDefinition;
 
@@ -80,6 +81,24 @@ public @interface DcatAtlasClientConfig {
 	 * it on where publishing into an unprepared portal would be worse than not starting.
 	 */
 	boolean require_ready() default false;
+
+	/**
+	 * {@code caller.system} — which generating system this client writes as. Unset writes
+	 * anonymously and claims nothing.
+	 * <p>
+	 * It has to be stable across restarts and unique per publishing scope; a gateway in
+	 * front of the portal overwrites it.
+	 *
+	 * @see ClientConfiguration#getCallerSystem()
+	 */
+	String caller_system() default "";
+
+	/**
+	 * {@code caller.header} — the header {@link #caller_system()} travels in. Must be the
+	 * name the portal reads, because a name it does not read makes the write anonymous
+	 * rather than refused.
+	 */
+	String caller_header() default ClientConfiguration.DEFAULT_CALLER_HEADER;
 
 	/** {@code auth.type} — {@link AuthType#NONE} is all the portal understands today. */
 	AuthType auth_type() default AuthType.NONE;

@@ -87,6 +87,12 @@ final class FakeStores {
 			}
 
 			@Override
+			public Page<Catalog> listCatalogs(PageRequest page, String managedBy) {
+				// The projection reads whole collections; the filter is the REST listing's.
+				return listCatalogs(page);
+			}
+
+			@Override
 			public Optional<String> etag(String id) {
 				return Optional.empty();
 			}
@@ -116,6 +122,12 @@ final class FakeStores {
 			public Page<Dataset> listDatasets(PageRequest page) {
 				// The projection reads whole collections; nothing here should ever page.
 				throw new UnsupportedOperationException("the graph projection does not page");
+			}
+
+			@Override
+			public Page<Dataset> listDatasets(PageRequest page, String managedBy) {
+				// The projection reads whole collections; the filter is the REST listing's.
+				return listDatasets(page);
 			}
 
 			@Override
@@ -151,6 +163,12 @@ final class FakeStores {
 			}
 
 			@Override
+			public Page<DatasetSeries> listDatasetSeries(PageRequest page, String managedBy) {
+				// The projection reads whole collections; the filter is the REST listing's.
+				return listDatasetSeries(page);
+			}
+
+			@Override
 			public Optional<String> etag(String id) {
 				return Optional.empty();
 			}
@@ -180,6 +198,12 @@ final class FakeStores {
 			public Page<DataService> listDataServices(PageRequest page) {
 				// The projection reads whole collections; nothing here should ever page.
 				throw new UnsupportedOperationException("the graph projection does not page");
+			}
+
+			@Override
+			public Page<DataService> listDataServices(PageRequest page, String managedBy) {
+				// The projection reads whole collections; the filter is the REST listing's.
+				return listDataServices(page);
 			}
 
 			@Override

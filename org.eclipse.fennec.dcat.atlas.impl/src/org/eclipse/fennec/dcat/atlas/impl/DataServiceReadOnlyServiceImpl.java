@@ -71,4 +71,9 @@ public class DataServiceReadOnlyServiceImpl extends AbstractEntityStore<DataServ
 	public Page<DataService> listDataServices(PageRequest page) {
 		return listEntities(page);
 	}
+
+	@Override
+	public Page<DataService> listDataServices(PageRequest page, String managedBy) {
+		return listEntities(page, managedBy);
+	}
 }

@@ -18,7 +18,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -57,6 +59,7 @@ import dcat.DcatFactory;
 import dcat.Distribution;
 import foaf.Agent;
 import foaf.FoafFactory;
+import rdf.IdentifiedResource;
 import rdf.PlainLiteral;
 import rdf.RdfFactory;
 import terms.LicenseDocument;
@@ -239,6 +242,144 @@ public class DcatAtlasClientComponentIntegrationTest {
 		Registration<Dataset> fresh = client.registerDataset("p3-etag", dataset("v2"), fromHead.orElseThrow());
 		assertTrue(fresh.applied());
 		assertEquals("v2", titleOf(client.dataset("p3-etag").orElseThrow()));
+	}
+
+	// --- who the writes are from ------------------------------------------
+
+	/**
+	 * The point of the setting: a client that states which system it is has its writes
+	 * stamped, so the portal knows who manages what it wrote.
+	 * <p>
+	 * The stamp is asserted on the registration's own entity as well as on a later read,
+	 * because the two answer different questions: the response body is what the store
+	 * recorded for this write, and it is the only place a caller behind a gateway can learn
+	 * the identity it was actually given.
+	 */
+	@Test
+	void aConfiguredCallerSystemStampsTheWritesItMakes() throws Exception {
+		configure("stamped", Map.of("caller.system", "event.atlas"));
+		DcatAtlasClient client = client("stamped");
+
+		Registration<Dataset> registration = register(client, "issue84-stamped", dataset("Stamped by its publisher"));
+
+		assertEquals("event.atlas", managedBy(registration.entity()),
+				"the write response should carry the identity the portal recorded");
+		assertEquals("event.atlas", managedBy(client.dataset("issue84-stamped").orElseThrow()),
+				"and a later read should report the same one");
+	}
+
+	/**
+	 * Without it nothing is claimed. A client that says nothing is anonymous, which may write
+	 * whatever no system has claimed and nothing that one has.
+	 */
+	@Test
+	void withoutACallerSystemTheWriteStaysUnmanaged() throws Exception {
+		configure("anonymous", Map.of());
+		DcatAtlasClient client = client("anonymous");
+
+		Registration<Dataset> registration = register(client, "issue84-anonymous", dataset("Nobody manages this"));
+
+		assertNull(managedBy(registration.entity()), "an unconfigured client must not claim anything");
+	}
+
+	// The header name belongs to the deployment, and a name this portal does not read used
+	// to be stood up here to watch the identity not arrive. It cannot be any more: such a
+	// client is refused at activation, by aHeaderThePortalDoesNotReadStopsTheComponentActivating
+	// below. That the identity travels under the configured name and no other is measured in
+	// DcatAtlasClientTest.theIdentityTravelsOnlyInTheConfiguredHeader, where no component
+	// gate stands between the configuration and the request.
+
+	// --- what this system manages -----------------------------------------
+
+	/**
+	 * The other half of the stamp: having said who it is, a client can ask the portal what
+	 * that leaves it managing.
+	 * <p>
+	 * This is what lets a publisher that has been restarted — or wiped — reconcile. The set
+	 * it published last time is not in its memory any more, but it is in the portal, and
+	 * what is in the portal is what a harvester sees.
+	 * <p>
+	 * Exactly these two, so the assertion also says what is <em>not</em> in the answer: the
+	 * datasets the rest of this suite writes are anonymous or managed by another system, and
+	 * every one of them is in the same collection.
+	 * <p>
+	 * It is also what proves the live collection rendering carries {@code managedBy} at all.
+	 * The client re-checks the stamp on every entry it is served, so a collection body that
+	 * dropped the property would make this answer empty rather than wrong.
+	 */
+	@Test
+	void aSystemCanAskThePortalWhatItManages() throws Exception {
+		configure("inventory", Map.of("caller.system", "issue85.atlas"));
+		DcatAtlasClient client = client("inventory");
+		register(client, "issue85-alpha", dataset("First of the pair"));
+		register(client, "issue85-beta", dataset("Second of the pair"));
+
+		List<String> managed = client.idsManagedBy(DcatCollection.DATASETS);
+
+		assertEquals(List.of("issue85-alpha", "issue85-beta"), managed);
+	}
+
+	/**
+	 * A system that has written nothing manages nothing — an empty list, not the whole
+	 * collection and not a failure. Worth asserting against the live portal: an unknown
+	 * query parameter that the portal silently ignored would serve every dataset there is,
+	 * and the caller would delete all of them as leftovers.
+	 */
+	@Test
+	void aSystemThatHasWrittenNothingManagesNothing() throws Exception {
+		configure("inventory-empty", Map.of("caller.system", "issue85.nobody"));
+		DcatAtlasClient client = client("inventory-empty");
+
+		assertEquals(List.of(), client.idsManagedBy(DcatCollection.DATASETS));
+	}
+
+	// --- who the portal says we are ---------------------------------------
+
+	/**
+	 * The identity goes out as a header and comes back as the portal's own reading of it, so
+	 * a client can see what its writes will be stamped with before it makes any.
+	 */
+	@Test
+	void aClientCanAskThePortalWhoItIs() throws Exception {
+		configure("introspective", Map.of("caller.system", "issue86.atlas"));
+
+		assertEquals(Optional.of("issue86.atlas"), client("introspective").whoami());
+	}
+
+	/** And a client that sends no identity is told so, rather than being refused. */
+	@Test
+	void anAnonymousClientIsToldItIsNobody() throws Exception {
+		configure("anonymous-caller", Map.of());
+
+		assertEquals(Optional.empty(), client("anonymous-caller").whoami());
+	}
+
+	/**
+	 * A client the portal resolves to nobody cannot sweep: it would be answered the empty
+	 * list, which reads as "I have published nothing" and retracts nothing for ever.
+	 */
+	@Test
+	void aClientThePortalKnowsAsNobodyIsRefusedTheSweep() throws Exception {
+		configure("anonymous-sweep", Map.of());
+		DcatAtlasClient client = client("anonymous-sweep");
+
+		assertThrows(IllegalStateException.class, () -> client.idsManagedBy(DcatCollection.DATASETS));
+	}
+
+	/**
+	 * The mismatch that cannot heal itself: an identity is configured, and it travels in a
+	 * header this portal does not read. Every write would be anonymous and claim nothing, so
+	 * the component does not activate — unlike the readiness gate, which needs
+	 * {@code require.ready} before it refuses, because a portal that is not ready yet
+	 * becomes ready and a wrong header name does not become right.
+	 */
+	@Test
+	void aHeaderThePortalDoesNotReadStopsTheComponentActivating() throws Exception {
+		configure("wrong-header",
+				Map.of("caller.system", "issue86.atlas", "caller.header", "X-Portal-Client"));
+
+		assertTrue(AwaitService.staysUnusable(ctx, DcatAtlasClient.class, filter("wrong-header"), 3_000),
+				"a client whose identity never arrives should not have activated");
 	}
 
 	// --- the asynchronous face --------------------------------------------
@@ -460,6 +601,11 @@ public class DcatAtlasClientComponentIntegrationTest {
 		} catch (DcatModelConstraintException refused) {
 			throw new AssertionError(refused.getMessage() + " " + refused.getViolations(), refused);
 		}
+	}
+
+	/** The managing system the portal recorded; every identified resource carries it. */
+	private static String managedBy(IdentifiedResource entity) {
+		return entity.getManagedBy();
 	}
 
 	private static String titleOf(dcat.DcatResource entity) {

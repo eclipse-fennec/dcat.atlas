@@ -71,4 +71,9 @@ public class DatasetSeriesReadOnlyServiceImpl extends AbstractEntityStore<Datase
 	public Page<DatasetSeries> listDatasetSeries(PageRequest page) {
 		return listEntities(page);
 	}
+
+	@Override
+	public Page<DatasetSeries> listDatasetSeries(PageRequest page, String managedBy) {
+		return listEntities(page, managedBy);
+	}
 }

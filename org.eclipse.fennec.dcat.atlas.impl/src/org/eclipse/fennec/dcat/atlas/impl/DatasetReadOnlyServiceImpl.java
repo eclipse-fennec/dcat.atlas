@@ -74,4 +74,9 @@ public class DatasetReadOnlyServiceImpl extends AbstractEntityStore<Dataset> imp
 	public Page<Dataset> listDatasets(PageRequest page) {
 		return listEntities(page);
 	}
+
+	@Override
+	public Page<Dataset> listDatasets(PageRequest page, String managedBy) {
+		return listEntities(page, managedBy);
+	}
 }

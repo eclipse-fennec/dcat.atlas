@@ -87,6 +87,51 @@ impossible to create at all. See the 2026-08-17 change-log entry.
 
 ## Change log
 
+### 2026-12-01 — `GET /whoami` (#86), and one place for the client's identity
+
+Follow-on to #84 (the client says who it is) and #85 (it asks what it manages), raised when
+event.atlas tested them together: the identity was configured in **two** places on the
+client — `caller.system`, and the `system` argument of `idsManagedBy` — with the portal's
+`caller.header` as a third. Every disagreement is silent. A header the portal does not read
+is not refused; `CallerHeader.of` returns `Caller.ANONYMOUS`, so the writes succeed, nothing
+is stamped, and the sweep answers `200` with an empty collection — which is also exactly
+what *I have published nothing yet* looks like. Nothing is ever retracted and no log line
+says why.
+
+**What was built.** `WhoAmIResource` (`GET /rest/whoami`) answers
+`{"system":…,"header":…}` from the same `CallerHeader` the admin resources stamp from, so
+what it reports is what a write would record. `header` is the half a client cannot work out
+for itself: with it, a client that sent an identity and is told `null` can say whether it
+used the wrong name or whether the header never arrived. The endpoint reports and does not
+guard — an anonymous caller gets `200` with no identity, not `403`.
+
+**On the client, it replaced the second place rather than adding a fourth.**
+`idsManagedBy(DcatCollection, String)` became `idsManagedBy(DcatCollection)` and sweeps by
+what `whoami()` reports. That is also what makes a gateway deployment *work* rather than
+merely fail clearly: a policy enforcement point overwrites the header, and the value it
+writes is the one the resources carry. When the portal resolves no identity the call throws
+`IllegalStateException` instead of answering an empty list — an empty answer is the failure
+this whole change is about.
+
+**Three decisions worth recording.**
+
+- **A `404` is not "anonymous".** A portal older than the endpoint raises
+  `NotFoundException`; conflating it with "the portal sees nobody" would send a deployer
+  looking for a header misconfiguration that is not there.
+- **The component refuses to activate** when `caller.system` is configured and the portal
+  resolves nobody — with no `require.*` flag of its own, unlike the readiness gate. The
+  asymmetry is the point: a portal that is not ready yet becomes ready, and failing
+  activation on that would need something to retry it; a wrong header name does not become
+  right, and every write until someone notices claims nothing.
+- **A *different* identity is logged, not refused**, for the gateway reason above.
+
+**Test note.** `DcatAtlasClientComponentIntegrationTest.theIdentityTravelsInTheConfiguredHeaderOnly`
+stood up exactly the configuration the gate now rejects, so it could not stay. The
+measurement moved to `DcatAtlasClientTest.theIdentityTravelsOnlyInTheConfiguredHeader`,
+where no component sits between the configuration and the request — and it got stronger
+there, asserting both that the identity goes out under the configured name and that nothing
+goes out under the default one.
+
 ### 2026-11-30 — `ODATA_ENABLED` stays on by default, deliberately
 
 Review of #81 asked whether the endpoint should really arrive enabled: the component's own

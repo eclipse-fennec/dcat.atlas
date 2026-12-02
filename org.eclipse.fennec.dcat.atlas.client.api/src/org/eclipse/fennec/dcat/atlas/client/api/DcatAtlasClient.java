@@ -273,6 +273,85 @@ public interface DcatAtlasClient extends AutoCloseable {
 	/** @return the distribution, or empty when the portal answers {@code 404} */
 	Optional<Distribution> distribution(String datasetId, String id);
 
+	/**
+	 * The identity the portal resolves this client to, which is what its writes are stamped
+	 * with.
+	 *
+	 * <h2>What it is for</h2>
+	 *
+	 * Nothing refuses a client that gets its identity wrong. {@code caller.system} travels
+	 * in {@code caller.header}; the portal reads a header name of its own choosing, and a
+	 * name it does not read leaves the caller anonymous rather than rejected. So the writes
+	 * succeed, nothing is stamped, {@link #idsManagedBy} finds nothing, and every one of
+	 * those steps looks exactly like a client that has simply published nothing yet. This is
+	 * the call that tells them apart, and it is worth making once at start-up.
+	 *
+	 * <h2>Reading the answer</h2>
+	 *
+	 * Empty means the portal sees no identity: either the header did not arrive, or it
+	 * arrived under a name this deployment does not read. A value that is not the configured
+	 * {@code caller.system} is not by itself a fault — a policy enforcement point in front
+	 * of the portal is supposed to overwrite the header, and the value it writes is the one
+	 * that counts.
+	 *
+	 * @return the managing identity, or empty for an anonymous caller
+	 * @throws NotFoundException  if the portal does not serve {@code whoami}, which means it
+	 *                            predates this endpoint — not that the caller is anonymous
+	 * @throws TransportException if the portal cannot be reached
+	 */
+	Optional<String> whoami();
+
+	/**
+	 * The ids in {@code collection} that {@code system} manages, in the collection's own
+	 * order.
+	 *
+	 * <h2>What this is for</h2>
+	 *
+	 * A publisher that derives the portal's contents from a model of its own has to know
+	 * what it published last time, or it can never retract anything: an entry dropped from
+	 * the model while the publisher was down stays in the catalogue for ever, because the
+	 * "what did I publish" set lived in the publisher's memory. This asks the portal
+	 * instead, which survives the publisher being wiped and restarted.
+	 * <p>
+	 * So the first sync after a start is this call, a diff against what the model now says,
+	 * and a {@link #delete} of the difference:
+	 *
+	 * <pre>{@code
+	 * Set<String> published = new HashSet<>(client.idsManagedBy(DcatCollection.DATASETS));
+	 * published.removeAll(wanted);
+	 * published.forEach(id -> client.delete(DcatCollection.DATASETS, id, DeleteMode.PLAIN));
+	 * }</pre>
+	 *
+	 * <h2>Ids, not resources</h2>
+	 *
+	 * The caller wants the set to compare a plan against; fetching an entry is a second
+	 * step it can take for the few it turns out to need. Returning the resources would make
+	 * every sync pay for the whole collection.
+	 *
+	 * <h2>It sweeps by the identity the portal reports, not by one you pass</h2>
+	 *
+	 * The managing system is {@link #whoami()} — what this client's writes are actually
+	 * stamped with, which is not always what {@code caller.system} is configured with: a
+	 * gateway in front of the portal overwrites the header, and that deployment is supposed
+	 * to work rather than to be a misconfiguration. Taking the value from the portal is also
+	 * what keeps the identity in one place; a second one, passed here, could disagree with
+	 * the first and the only symptom would be an empty answer.
+	 * <p>
+	 * An empty list therefore means this system has published nothing, and nothing else.
+	 * When the portal reports no identity at all the call throws rather than answering
+	 * empty, because a sweep that deletes the difference would otherwise retract nothing
+	 * for ever and never say why.
+	 *
+	 * @param collection the collection to ask about
+	 * @return the ids, possibly empty, never {@code null}
+	 * @throws IllegalStateException if the portal resolves this client to no identity, so
+	 *                               there is nothing it could be managing
+	 * @throws NotFoundException     if the portal has no {@code whoami} — see
+	 *                               {@link #whoami()}
+	 * @throws TransportException    if the portal cannot be reached
+	 */
+	List<String> idsManagedBy(DcatCollection collection);
+
 	// --- validators -------------------------------------------------------
 
 	/**

@@ -559,6 +559,27 @@ Cannot change http://localhost:8185/rest/datasets/air-quality: it is managed by 
 - The catalogue records the server maintains are exempt: they follow a member you were
   allowed to change, and are the server's own bookkeeping rather than your write.
 
+**Finding what a system manages.** Read-side, `?managedBy=<system>` on any of the four root
+collections answers exactly that — see
+[Asking for what one system manages](#asking-for-what-one-system-manages).
+
+**Checking that the header arrives at all.** `GET /rest/whoami` answers with the caller the
+portal makes of the request, and with the header name it read it out of:
+
+```
+curl -H 'X-Atlas-Client: model.atlas' http://localhost:8085/dcat/rest/whoami
+# {"system":"model.atlas","header":"X-Atlas-Client"}
+
+curl http://localhost:8085/dcat/rest/whoami
+# {"system":null,"header":"X-Atlas-Client"}
+```
+
+It is the one way to tell a header that never arrived from one sent under a name this
+portal does not read — both make every write anonymous, and neither is refused. Use it when
+wiring up the gateway, and when a system that has been publishing finds that it manages
+nothing. It reports and does not guard: an anonymous caller gets `200` with no identity,
+not a `403`, and it says nothing about what that identity may write.
+
 **If a generating system is retired.** The refusal is absolute through the API on purpose,
 but it is not a dead end: the store is a git repository, so an operator can remove what a
 decommissioned system left behind directly, deliberately, and out of reach of a UI button.
@@ -738,6 +759,41 @@ A few consequences worth knowing:
 The RDF representations carry no paging vocabulary — a page of Catalogs is a graph of
 Catalogs and nothing else, so nothing about this portal's paging ends up in a harvester's
 graph. Everything above is in the headers, identically for all eight formats.
+
+### Asking for what one system manages
+
+`?managedBy=` restricts any of the four root collections to the resources one generating
+system put there — the read-side counterpart of the `managedBy` stamp described under
+[Resources a system manages](#resources-a-system-manages).
+
+```bash
+curl -i 'http://localhost:8085/dcat/rest/datasets?managedBy=model.atlas&limit=2'
+#   -> HTTP/1.1 200 OK
+#      X-Total-Count: 14
+#      Link: <http://localhost:8085/dcat/rest/datasets?limit=2&managedBy=model.atlas>; rel="first"
+#      Link: <http://localhost:8085/dcat/rest/datasets?limit=2&after=8c1f…&managedBy=model.atlas>; rel="next"
+```
+
+**What it is for.** A publishing system that derives the portal's contents from a model of
+its own has to know what it published last time, or it can never retract anything: an entry
+dropped from the model while the publisher was down would stay in the catalogue for ever.
+Asking the portal survives the publisher being restarted or wiped, which a set kept in the
+publisher's memory does not.
+
+- The match is **exact and case-sensitive** — a system name, not a search.
+- It composes with paging as you would expect: `X-Total-Count` is the filtered total, the
+  cursor walks the filtered collection, and both links carry the filter. A system that
+  manages nothing gets `204`, the same as an empty collection.
+- The `ETag` covers the filter too, so the filtered page and the whole collection never
+  share a validator.
+- Blank or absent is the whole collection, which is what every client that does not know
+  about the parameter keeps getting.
+- It reads a property of each entry rather than the collection's index, so it is the one
+  listing parameter that costs a pass over the collection. Fine for a sync; not a
+  replacement for a query engine — see [Querying with SPARQL](#querying-with-sparql) and
+  [Querying with OData](#querying-with-odata) for anything more selective.
+- Distributions have no such parameter: they are not a root collection, and a dataset's
+  distributions are listed with the dataset.
 
 ### Content negotiation
 
@@ -1256,6 +1312,10 @@ protect (F-6/F-12). Paths are relative to the base described in
 | `GET /data-services` · `GET /data-services/{id}` | data services |
 | `GET /datasets/{datasetId}/distributions` · `GET /datasets/{datasetId}/distributions/{id}` | distributions of a dataset |
 
+The four root collection `GET`s take **`?after=`** and **`?limit=`** (see
+[Paging through a collection](#paging-through-a-collection)) and **`?managedBy=`** (see
+[Asking for what one system manages](#asking-for-what-one-system-manages)).
+
 **Writes** — `Content-Type: application/xmi` only. `POST` creates (`201`, `Location`,
 `ETag`; `409` on a taken identity, `400` on a foreign `about`), `PUT` creates-or-replaces
 (`201`/`200`), `DELETE` returns `204` (`404` if unknown, `409` if still referenced). All
@@ -1307,6 +1367,13 @@ negotiates over the RDF syntaxes.
 | `POST /sparql` (`application/sparql-query`) | query as the body |
 | `POST /sparql` (`application/x-www-form-urlencoded`) | form-encoded `query=` |
 | `POST /admin/sparql/reindex` | rebuild the projection (`202`) |
+
+**Caller** — who the portal makes of the request, in JSON. See
+[Resources a system manages](#resources-a-system-manages).
+
+| | |
+|---|---|
+| `GET /whoami` | `{"system":…,"header":…}` — the identity read, and the header it was read from |
 
 **Operations** — not part of the DCAT API, but useful to a client: `GET /health/live` and
 `GET /health/ready` (`200`/`503`), served beside `/rest` rather than under it.

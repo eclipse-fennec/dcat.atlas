@@ -173,6 +173,115 @@ injected `DcatAtlasClient` is deliberately a **no-op**, precisely because
 plausible reflex — it would otherwise take the portal away from every other consumer.
 The real close happens when the configuration goes away.
 
+## Who the writes are from
+
+A portal records **who manages** each resource it stores: the first write stamps
+`managedBy` on a resource nobody manages yet, and from then on only that system may change
+or delete it. The identity never travels in the body — the portal reads it from a request
+header and ignores whatever the body claims — so a client that sends no header writes
+anonymously and claims nothing.
+
+```json
+"org.eclipse.fennec.dcat.atlas.client~portal": {
+  "dcat.portal": "portal",
+  "base.uri": "https://dcat.example.org/rest/",
+  "caller.system": "event.atlas"
+}
+```
+
+**This is identity, not authentication.** `caller.system` is what the client *claims* to
+be; nothing here proves it. Where a policy enforcement point (APISix/Keycloak) sits in
+front of the portal it writes that header itself and strips the client's copy — otherwise
+ownership could simply be claimed — so this setting is what a directly-reachable portal
+goes by, and elsewhere the gateway's value wins. Both deployments are real, which is why
+the client sends it and the gateway has the last word.
+
+**Choosing the value.** It is compared by equality and nothing parses it, so any string
+works, but two properties are required of it:
+
+- **stable across restarts** — reclaiming what this system published last time is the
+  point, and a value that changes per run abandons the resources of every earlier run;
+- **unique per publishing scope** — two runtimes sharing one value each treat the other's
+  resources as their own, and a leftover sweep in one deletes what the other just
+  published. One value per system where a system is one runtime; one per runtime
+  otherwise (`event.atlas/berlin`).
+
+**The name of the header belongs to the deployment.** The portal's own `caller.header` is
+configurable, so `caller.header` here must agree with it. Disagreeing would be **silent** —
+a header the portal does not read is an anonymous write, not a refusal — which is why the
+OSGi component asks the portal at activation and refuses to start when it has configured an
+identity the portal does not see. See *Asking who the portal thinks you are* below.
+
+**After a write, the stored entity says what was recorded.** `registration.entity()` is
+parsed from the portal's response, so `getManagedBy()` on it reports the identity the
+write was actually given — which is how a client behind a gateway learns the identity it
+was issued rather than the one it configured.
+
+### Asking who the portal thinks you are
+
+```java
+Optional<String> me = client.whoami();   // GET /rest/whoami
+```
+
+The identity is configured in one place and read in another, and nothing refuses a
+disagreement: the writes succeed, nothing is stamped, and every later question about what
+this system manages is answered "nothing" — which is also the right answer for a publisher
+that has genuinely published nothing. This is the call that tells them apart, and it is
+worth making once at start-up.
+
+- **Empty means the portal sees no identity**: either the header did not arrive, or it
+  arrived under a name this deployment does not read. The endpoint reports which name it
+  reads, so the two can be told apart from the response:
+
+  ```
+  $ curl -H 'X-Atlas-Client: event.atlas' https://portal.example.de/rest/whoami
+  {"system":"event.atlas","header":"X-Atlas-Client"}
+  ```
+
+- **A value that is not your `caller.system` is not a fault.** A policy enforcement point
+  in front of the portal is supposed to overwrite the header, and the value it writes is
+  the one the resources are stamped with.
+- **A `404` means the portal predates the endpoint**, not that the caller is anonymous.
+  The client raises `NotFoundException` rather than reporting no identity, because those
+  two answers would send a deployer looking in opposite directions.
+- The OSGi component makes this call at activation. An identity configured and not seen
+  **fails the activation** — no `require.*` flag, unlike the readiness gate, because a
+  portal that is not ready yet becomes ready and a header name that is wrong does not
+  become right. A portal reporting a different identity is logged at `WARNING` and allowed.
+
+### Asking what this system manages
+
+```java
+List<String> published = client.idsManagedBy(DcatCollection.DATASETS);
+```
+
+The other half of the stamp. A publisher that derives the portal's contents from a model
+of its own has to know what it published last time, or it can never retract anything: an
+entry dropped from the model while the publisher was down stays in the catalogue for ever,
+because the "what did I publish" set lived in the publisher's memory. The portal survives
+the publisher being restarted or wiped, so the first sync after a start asks it:
+
+```java
+Set<String> leftovers = new HashSet<>(client.idsManagedBy(DcatCollection.DATASETS));
+leftovers.removeAll(whatTheModelNowSays);
+leftovers.forEach(id -> client.delete(DcatCollection.DATASETS, id, DeleteMode.SINGLE));
+```
+
+- **Ids, not resources.** The caller wants a set to compare a plan against; fetching an
+  entry is a second step for the few it turns out to need.
+- **It sweeps by the identity the portal reports** — `whoami()` — not by one you pass. A
+  gateway may have overwritten the header, and what it wrote is what the resources carry;
+  taking the value from the portal also keeps the identity in one place, so there is no
+  second one to drift.
+- A system that has written nothing gets an **empty list**. A client the portal resolves to
+  no identity gets an **`IllegalStateException`**: it cannot tell you it manages nothing
+  when it does not know who it is, and a sweep that deletes the difference would retract
+  nothing for ever without ever saying why.
+- The client walks the whole collection, one request per page, and reads it as
+  `application/xmi` whatever `read.accept` is set to — that is the only representation it
+  can parse.
+- The four root collections only; distributions are listed with their dataset.
+
 ## Authentication
 
 > **The portal has no authentication today**: no security filter, no credentials, and
@@ -497,7 +606,15 @@ DCAT-AP.de model spans (`dcat`, `foaf`, `rdf`, `terms`, `adms`, `spdx`, `vcard`)
 fresh `ResourceSet` per call. Entities you hand in are **copied** first, so a
 registration never re-parents your object graph.
 
-In OSGi, three things are load-bearing in a consumer's `bndrun`:
+In OSGi, four things are load-bearing in a consumer's `bndrun`:
+
+- **`org.eclipse.fennec.model`.** `client.impl` imports
+  `org.eclipse.fennec.model.utilities`, the package holding the `Response` wrapper a
+  collection travels in — `idsManagedBy` cannot read a listing without it. It resolves out
+  of the `fennecEMFModels` library, but an export built against an index that already has
+  the old client needs a **forced re-resolve** to pick it up; without one the client simply
+  stays unresolved, and the message names the package rather than the reason. It is pure
+  EMF: it does not bring the fennec codec, or Jackson, with it.
 
 - **The Jakarta RS Whiteboard**, for its `ClientBuilder`. The front-end's `@Reference`
   to it is mandatory: with no Whiteboard there is nothing to build a client with, and
@@ -532,6 +649,8 @@ cannot drift.
 | `read.timeout.ms` | int | `30000` | Read timeout. |
 | `check.ready` | boolean | `true` | Probe `/health/ready` at activation. |
 | `require.ready` | boolean | `false` | A portal that is not ready prevents activation. |
+| `caller.system` | String | `""` | Which generating system this client writes as, stamped as `managedBy`. Unset writes anonymously. See [Who the writes are from](#who-the-writes-are-from). |
+| `caller.header` | String | `X-Atlas-Client` | The header `caller.system` travels in. Must be the name the portal reads; a name it does not read makes the write anonymous rather than refused. |
 | `auth.type` | `NONE` · `BEARER` · `API_KEY` · `MTLS` | `NONE` | See [Authentication](#authentication). |
 | `auth.token.env` | String | `""` | Environment variable holding the bearer token. |
 | `auth.apikey.header` | String | `X-API-Key` | Header name for `API_KEY`. |

@@ -329,6 +329,12 @@ public class DcatEntityRepositoryTest {
 			}
 
 			@Override
+			public Page<Catalog> listCatalogs(PageRequest page, String managedBy) {
+				// The OData layer reads whole collections; the filter is the REST listing's.
+				return listCatalogs(page);
+			}
+
+			@Override
 			public Optional<String> etag(String id) {
 				return delegate.etag(id);
 			}

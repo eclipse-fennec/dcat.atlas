@@ -24,9 +24,11 @@ import java.util.logging.Logger;
 
 import org.eclipse.fennec.dcat.atlas.client.api.ClientConfiguration;
 import org.eclipse.fennec.dcat.atlas.client.api.DcatAtlasClient;
+import org.eclipse.fennec.dcat.atlas.client.api.DcatAtlasClientException;
 import org.eclipse.fennec.dcat.atlas.client.api.DcatAtlasClientFactory;
 import org.eclipse.fennec.dcat.atlas.client.api.DcatCollection;
 import org.eclipse.fennec.dcat.atlas.client.api.DeleteMode;
+import org.eclipse.fennec.dcat.atlas.client.api.NotFoundException;
 import org.eclipse.fennec.dcat.atlas.client.api.Registration;
 import org.osgi.service.component.annotations.Activate;
 import org.osgi.service.component.annotations.Component;
@@ -118,6 +120,7 @@ public class DcatAtlasClientComponent implements DcatAtlasClient, AsyncDcatAtlas
 		});
 		this.promises = new PromiseFactory(executor);
 		checkReadiness(config);
+		checkCaller(config);
 	}
 
 	/**
@@ -151,6 +154,71 @@ public class DcatAtlasClientComponent implements DcatAtlasClient, AsyncDcatAtlas
 						+ "Registrations will fail until it is; check its /health/ready.");
 	}
 
+	/**
+	 * Says once, at activation, which identity this client's writes will carry — and refuses
+	 * to activate when it claims one and the portal sees none.
+	 *
+	 * <h2>Why this one refuses where {@link #checkReadiness} only warns</h2>
+	 *
+	 * A portal that is not ready yet becomes ready; that is why {@code require.ready}
+	 * defaults to off. An identity that does not arrive never starts arriving: the header
+	 * name is wrong, or the gateway does not set it, and both are configuration. Every write
+	 * this component then makes is anonymous and claims nothing, and the first symptom is a
+	 * sweep that finds nothing to retract — months later and nowhere near the cause. So it
+	 * needs no flag of its own to be worth failing on.
+	 *
+	 * <h2>What is <em>not</em> a mismatch</h2>
+	 *
+	 * A portal that reports a <em>different</em> identity is logged and allowed: a policy
+	 * enforcement point in front of the portal is supposed to overwrite the header, and the
+	 * value it writes is the one the resources are stamped with. {@code idsManagedBy} asks
+	 * the portal rather than the configuration for exactly that reason, so this deployment
+	 * works — it is just worth saying out loud which value won.
+	 *
+	 * @throws IllegalStateException when this client claims an identity the portal does not
+	 *                               see, which no retry will change
+	 */
+	private void checkCaller(DcatAtlasClientConfig config) {
+		String claimed = text(config.caller_system()).orElse(null);
+		Optional<String> resolved;
+		try {
+			resolved = delegate.whoami();
+		} catch (NotFoundException e) {
+			// A portal older than the endpoint. It may still read the header and stamp
+			// correctly, so this is not a mismatch - it is an unanswerable question.
+			LOGGER.log(Level.WARNING,
+					() -> "DCAT.Atlas portal '" + portal + "' at " + config.base_uri() + " does not serve /whoami, so "
+							+ "the identity this client writes under cannot be verified. idsManagedBy will fail "
+							+ "against it.");
+			return;
+		} catch (DcatAtlasClientException e) {
+			LOGGER.log(Level.WARNING, e, () -> "Could not ask DCAT.Atlas portal '" + portal + "' at "
+					+ config.base_uri() + " which identity it resolves this client to.");
+			return;
+		}
+
+		if (claimed != null && resolved.isEmpty()) {
+			// Close what we built: DS will not call deactivate for an activation that threw.
+			delegate.close();
+			executor.shutdownNow();
+			throw new IllegalStateException("DCAT.Atlas portal '" + portal + "' at " + config.base_uri()
+					+ " resolves this client to no identity, but caller.system is '" + claimed + "'. The header '"
+					+ config.caller_header() + "' is not the one that portal reads, or a gateway drops it; GET "
+					+ "/whoami reports the name it does read. Not activating: every write would be anonymous and "
+					+ "claim nothing, and nothing later would say so.");
+		}
+		if (claimed != null && !claimed.equals(resolved.get())) {
+			LOGGER.log(Level.WARNING,
+					() -> "DCAT.Atlas portal '" + portal + "' at " + config.base_uri() + " resolves this client to '"
+							+ resolved.get() + "', not the configured caller.system '" + claimed
+							+ "'. Something between the two sets the header; writes are stamped '" + resolved.get()
+							+ "' and that is what this client manages.");
+			return;
+		}
+		resolved.ifPresent(system -> LOGGER.log(Level.INFO, () -> "DCAT.Atlas portal '" + portal + "' at "
+				+ config.base_uri() + " resolves this client to '" + system + "'."));
+	}
+
 	@Deactivate
 	void deactivate() {
 		delegate.close();
@@ -162,6 +230,7 @@ public class DcatAtlasClientComponent implements DcatAtlasClient, AsyncDcatAtlas
 				.baseUri(URI.create(config.base_uri())) //
 				.connectTimeoutMs(config.connect_timeout_ms()) //
 				.readTimeoutMs(config.read_timeout_ms()) //
+				.callerHeader(config.caller_header()) //
 				.authType(config.auth_type()) //
 				.apiKeyHeader(config.auth_apikey_header()) //
 				.keystoreType(config.auth_keystore_type()) //
@@ -171,6 +240,7 @@ public class DcatAtlasClientComponent implements DcatAtlasClient, AsyncDcatAtlas
 		// that distinction is the feature: unset means "the same as base.uri", and only the
 		// null reaches that fallback.
 		text(config.public_base_uri()).map(URI::create).ifPresent(builder::publicBaseUri);
+		text(config.caller_system()).ifPresent(builder::callerSystem);
 		text(config.auth_token_env()).ifPresent(builder::authTokenEnv);
 		text(config.auth_apikey_env()).ifPresent(builder::apiKeyEnv);
 		text(config.auth_keystore_path()).ifPresent(builder::keystorePath);
@@ -307,6 +377,16 @@ public class DcatAtlasClientComponent implements DcatAtlasClient, AsyncDcatAtlas
 	@Override
 	public Optional<Distribution> distribution(String datasetId, String id) {
 		return delegate.distribution(datasetId, id);
+	}
+
+	@Override
+	public Optional<String> whoami() {
+		return delegate.whoami();
+	}
+
+	@Override
+	public List<String> idsManagedBy(DcatCollection collection) {
+		return delegate.idsManagedBy(collection);
 	}
 
 	@Override

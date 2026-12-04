@@ -43,7 +43,8 @@ docker pull docker.io/eclipsefennec/dcat.atlas:snapshot
 docker pull ghcr.io/eclipse-fennec/dcat.atlas:snapshot
 ```
 
-Images are `linux/amd64` and `linux/arm64/v8`. The workflows are
+Images are `linux/amd64` and `linux/arm64/v8`. The snapshot image is also rebuilt every Monday,
+so it picks up the fixes of its base image. The workflows are
 `.github/workflows/snapshot.yml` and `release.yml`, both calling the repo-local
 `reusable-container.yml` — the same layout as event.atlas and model.atlas, except that the
 runtime jar is exported in the container job itself (with the two Gradle commands above)

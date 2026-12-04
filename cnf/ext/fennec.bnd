@@ -1,10 +1,10 @@
 # Eclipse Fennec workspace fragment (Gradle) — additive bnd properties.
 #
-# Layered on top of the bndtools `workspace-minimal` base template, which already
-# provides the Local + Release LocalIndexedRepos and `-releaserepo: Release`.
-# We therefore only ADD what is missing and deliberately do NOT redefine the Local
-# or Release repositories and do NOT override `-releaserepo` (Maven Central release
-# is driven by GitHub Actions, not the workspace).
+# Layered on top of the Fennec bnd library's workspace.bnd, which already provides the
+# Release LocalIndexedRepo (cnf/release) and `-releaserepo: Release`. We therefore only
+# ADD what is missing and deliberately do NOT redefine the Release repository or override
+# `-releaserepo` (Maven Central release is driven by GitHub Actions, not the workspace).
+# There is no Local repository: every dependency comes from Central or a library index.
 
 # Single source of truth for the project coordinates: gradle.properties at the
 # workspace root (also read natively by Gradle). bnd imports it so the same values

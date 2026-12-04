@@ -1,5 +1,3 @@
--plugin.0.Local: \
-	aQute.bnd.deployer.repository.LocalIndexedRepo; \
-		name = Local; \
-		pretty = true; \
-		local = ${build}/local
+# bnd needs this file to recognise the workspace, but the configuration itself lives in
+# cnf/ext/*.bnd, which bnd includes automatically: fennec.bnd (the Fennec libraries and the
+# read-only Central repository) and libraries.bnd (the Libraries repository).

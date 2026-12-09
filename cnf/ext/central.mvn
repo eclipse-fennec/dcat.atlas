@@ -114,6 +114,7 @@ org.eclipse.fennec.odata:org.eclipse.fennec.odata.codec.json:0.1.0-SNAPSHOT
 org.eclipse.fennec.odata:org.eclipse.fennec.odata.ocl.evaluator:0.1.0-SNAPSHOT
 org.eclipse.fennec.odata:org.eclipse.fennec.odata.query:0.1.0-SNAPSHOT
 org.eclipse.fennec.odata:org.eclipse.fennec.odata.operation.api:0.1.0-SNAPSHOT
+org.eclipse.fennec.odata:org.eclipse.fennec.odata.protocol.api:0.1.0-SNAPSHOT
 org.eclipse.fennec.odata:org.eclipse.fennec.odata.wire.api:0.1.0-SNAPSHOT
 org.eclipse.fennec.odata:org.eclipse.fennec.odata.persistence.api:0.1.0-SNAPSHOT
 org.eclipse.fennec.odata:org.eclipse.fennec.odata.persistence.inmemory:0.1.0-SNAPSHOT

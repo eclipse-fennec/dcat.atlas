@@ -24,7 +24,8 @@
 	fennecEMFModels,\
 	fennecEMFCommonModels,\
 	fennecCodec,\
-	fennecUtil
+	fennecUtil,\
+	fennecOData
 
 base-version: 1.0.0
 javac.source: 21

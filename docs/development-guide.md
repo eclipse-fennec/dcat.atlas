@@ -1376,7 +1376,7 @@ parses configurator resources through a `CommentRemovingReader`, so **real `//` 
 legal in `config.json`** — use those.
 
 **Image.** Two stages: a `temurin` builder that lays out the directory tree with uid 65532
-ownership, and a `gcr.io/distroless/java21-debian12:nonroot` runtime stage. Distroless has no
+ownership, and a `gcr.io/distroless/java21-debian13:nonroot` runtime stage. Distroless has no
 shell and no package manager, which is why all directory creation happens in the builder, and
 why the compose file defines **no** `healthcheck:` — there is no `curl`/`wget` in the image to
 run one. Probe over HTTP from outside instead; under Kubernetes these are `httpGet` probes,

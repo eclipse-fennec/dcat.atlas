@@ -27,7 +27,7 @@
 	fennecUtil,\
 	fennecOData
 
-base-version: 1.0.0
+base-version: 0.1.0
 javac.source: 21
 javac.target: 21
 -require-bnd: "(version>=7.1.0)"

@@ -88,16 +88,16 @@ org.osgi:org.osgi.util.xml:1.0.2
 
 # PoC: pinned to a concrete released version (the original template used ${Bundle-Version},
 # which only resolves during mustache template processing, not in a plain workspace).
-org.eclipse.fennec.bnd:org.eclipse.fennec.bnd.library:0.0.11-SNAPSHOT
-org.eclipse.fennec.bnd:org.eclipse.fennec.jacoco.bnd.library:0.0.11-SNAPSHOT
-org.eclipse.fennec.bnd:org.eclipse.fennec.osgitest.bnd.library:0.0.11-SNAPSHOT
+org.eclipse.fennec.bnd:org.eclipse.fennec.bnd.library:0.1.0-SNAPSHOT
+org.eclipse.fennec.bnd:org.eclipse.fennec.jacoco.bnd.library:0.1.0-SNAPSHOT
+org.eclipse.fennec.bnd:org.eclipse.fennec.osgitest.bnd.library:0.1.0-SNAPSHOT
 
 org.bndtools:org.bndtools.templates.osgi:${bndversion}
 
 org.eclipse.fennec.emf:org.eclipse.fennec.emf.osgi.bnd.library.workspace:1.1.0-SNAPSHOT
 org.eclipse.osgi-technology.rest:org.eclipse.osgitech.rest.bnd.library:1.2.3
 org.eclipse.fennec.codec:org.eclipse.fennec.codec.workspace.library:0.1.0-SNAPSHOT
-org.eclipse.fennec.m2x:org.eclipse.fennec.m2x.library.workspace:0.1.1-SNAPSHOT
+org.eclipse.fennec.m2x:org.eclipse.fennec.m2x.library.workspace:0.1.0-SNAPSHOT
 # The Fennec-own models (org.eclipse.fennec.model utilities) — eclipse-fennec/fennec.models,
 # enabled as fennecEMFModels. common.models - enabled as fennecEMFCommonModels, the library
 # name is not the artifact name - carries org.odata.csdl.model, which the OData bundles build
